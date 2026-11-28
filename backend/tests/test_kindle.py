@@ -265,7 +265,7 @@ def test_freshness_flag_and_now_power(db, plant):
 
 
 def test_day_and_night_screens(db, plant, texts):
-    from app.db.models import Anomaly, AnomalySeverity, Forecast
+    from app.db.models import Anomaly, AnomalySeverity, Forecast  # anomalies exist but are not shown
 
     pid = plant["id"]
     seed_days(db, pid, n=10)
@@ -297,14 +297,13 @@ def test_day_and_night_screens(db, plant, texts):
 
     noon = datetime.combine(today, datetime.min.time(), tzinfo=IST).replace(hour=12)
     snap = kindle_render.collect(db, p, noon)
-    assert not snap.night and snap.forecast["predicted_kwh"] == 21.34 and len(snap.alerts) == 2
+    assert not snap.night and snap.forecast["predicted_kwh"] == 21.34 and not hasattr(snap, "alerts")
     # this month's savings come from the tariff service (plant fixture: 8/kWh flat, no meter)
     assert snap.month_kwh and snap.month_savings == pytest.approx(snap.month_kwh * 8, abs=0.05)
     texts.clear()
     kindle_render.draw(snap, battery=80, refresh="12:30")
     assert "TODAY SO FAR" in texts and "12.3" in texts and "21.3" in texts
-    assert "Next refresh 12:30" in texts and any("Problem 0" in t for t in texts)
-    assert any("+1 more" in t for t in texts)
+    assert "Next refresh 12:30" in texts and not any("Problem" in t or "alert" in t.lower() for t in texts)
 
     evening = noon.replace(hour=21)
     snap = kindle_render.collect(db, p, evening)
@@ -316,7 +315,7 @@ def test_day_and_night_screens(db, plant, texts):
     # total = every real daily row (10 seeded days + today), labelled with where it starts
     assert snap.lifetime_kwh == pytest.approx(kindle_render.analytics.summary(db, p)["lifetime_kwh"])
     assert kindle_render.fmt_kwh(snap.lifetime_kwh) in texts
-    assert f"since {snap.data_since.day} {snap.data_since:%b %Y}" in texts
+    assert f"Since {snap.data_since.day} {snap.data_since:%b %Y}" in texts
 
 
 def test_forecast_from_synthetic_trained_model_is_hidden(db, plant):
@@ -413,10 +412,6 @@ def test_next_refresh_schedule_and_sun_times():
 
 
 def test_formatting():
-    assert kindle_render._TITLE_DATE.sub("", "Generation 65% below expectation on 2026-11-02") == (
-        "Generation 65% below expectation"
-    )
-    assert kindle_render._TITLE_DATE.sub("", "Unusual day: 2026-11-02") == "Unusual day"
     assert kindle_render.fmt_money(123456.4, "INR") == "₹1,23,456"
     assert kindle_render.fmt_money(3254.6, "INR") == "₹3,255"
     assert kindle_render.fmt_money(999, "INR") == "₹999"
