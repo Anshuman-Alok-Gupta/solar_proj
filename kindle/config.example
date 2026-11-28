@@ -11,5 +11,7 @@ DEVICE_TOKEN=kd_paste-the-token-from-the-api-here
 #ROTATE=0
 # 1 = stop the Kindle UI while the dashboard runs (clean screen, less battery); 0 = draw over it
 #STOP_UI=1
+# 1 = touching the screen leaves the dashboard; 0 = touches are ignored (dedicated wall display)
+#TOUCH_TO_EXIT=0
 # a full (flashing) refresh every Nth update clears e-ink ghosting
 #FULL_REFRESH_EVERY=6

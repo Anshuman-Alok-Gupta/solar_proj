@@ -5,7 +5,8 @@
 #
 # Shows the solar dashboard image full-screen and refreshes it (IST): every 30 min
 # 06:00-19:30, once at 21:00, then nothing until 06:00. Tapping this starts a
-# background loop and returns at once. Touch the screen to leave the dashboard.
+# background loop and returns at once. Touches are ignored (dedicated display): to stop it,
+# revoke the device token from the laptop (exits at the next refresh) or hold the power button ~40 s.
 # Config: /mnt/us/solar/config   Log: /mnt/us/solar/log.txt   See kindle/README.md.
 # Written for BusyBox 1.17 ash: plain POSIX sh only.
 
@@ -40,6 +41,7 @@ load_config() {
     HEIGHT=${HEIGHT:-1448}
     ROTATE=${ROTATE:-0}
     STOP_UI=${STOP_UI:-1}
+    TOUCH_TO_EXIT=${TOUCH_TO_EXIT:-0}
     FULL_REFRESH_EVERY=${FULL_REFRESH_EVERY:-6}
     [ -n "$BACKEND_URL" ] && [ -n "$DEVICE_TOKEN" ]
 }
@@ -123,7 +125,7 @@ watch_touch() {  # the first touch or button press runs stop_dashboard.sh
     done
 }
 
-fetch() {  # $1 = next refresh HH:MM. 0 = ok, 2 = token rejected, 1 = failed
+fetch() {  # $1 = next refresh HH:MM. 0 = ok, 2 = token invalid (401), 3 = token revoked (403), 1 = failed
     delay=20
     n=1
     while [ $n -le 4 ]; do  # Render free sleeps when idle: the first request can take ~1 min
@@ -136,7 +138,7 @@ fetch() {  # $1 = next refresh HH:MM. 0 = ok, 2 = token rejected, 1 = failed
         fi
         rm -f "$TMP"
         log "fetch attempt $n failed (HTTP $code)"
-        case "$code" in 401 | 403) return 2 ;; esac
+        case "$code" in 401) return 2 ;; 403) return 3 ;; esac
         sleep $delay
         delay=$((delay * 2))
         n=$((n + 1))
@@ -155,7 +157,7 @@ show() {  # $1 = 1 for a full flashing refresh (clears e-ink ghosting)
 main_loop() {
     echo $$ > "$PIDFILE"
     load_config
-    log "loop started (pid $$, stop UI: $STOP_UI)"
+    log "loop started (pid $$, stop UI: $STOP_UI, touch to exit: $TOUCH_TO_EXIT)"
     lipc-set-prop com.lab126.powerd preventScreenSaver 1
     if [ "$STOP_UI" = 1 ]; then
         ui_stop
@@ -176,6 +178,11 @@ main_loop() {
             count=$((count + 1))
             if [ $count = 1 ] || [ $((count % FULL_REFRESH_EVERY)) = 0 ]; then show 1; else show 0; fi
             log "updated (#$count), next $nxt IST"
+        elif [ $rc = 3 ]; then
+            # Revoked from the laptop: the remote "off switch". Leave the dashboard for good.
+            log "device token revoked: stopping the dashboard"
+            sh "$HERE/stop_dashboard.sh"
+            exit 0
         elif [ $rc = 2 ]; then
             say "Solar: device token rejected - see README"
             log "device token rejected; fix DEVICE_TOKEN in $CONFIG"
@@ -183,7 +190,7 @@ main_loop() {
             say "Solar: no update, next try $nxt"
             log "update failed, next try $nxt IST"
         fi
-        if [ $armed = 0 ] && [ "$STOP_UI" = 1 ]; then
+        if [ $armed = 0 ] && [ "$STOP_UI" = 1 ] && [ "$TOUCH_TO_EXIT" = 1 ]; then
             watch_touch
             armed=1
         fi

@@ -28,13 +28,14 @@ HH:MM" instead.)
   a 120 s timeout, because Render's free tier needs about a minute to wake up.
 * Every 6th update is a full flashing refresh to clear ghosting.
 * While it runs, the Kindle UI is stopped (clean screen, less battery) and the screensaver is
-  disabled. **Touch the screen to leave**: this runs `stop_dashboard.sh`, which brings the UI back.
+  disabled. It is meant as a dedicated wall display: **touches are ignored** (so placing or brushing
+  the Kindle never closes it). It is stopped from the laptop instead, see [Stop it](#stop-it).
 
 Tested so far: both scripts pass `dash -n` (an ash-family shell like BusyBox), contain no bashisms, and
 were run end to end under `dash` with stubbed `fbink`/`lipc-*`/`gasgauge-info` and real `curl` against
 a local backend: fetch, atomic write, full refresh on the first draw, double-tap protection, bad token,
-missing config and stop. **Not yet run on the Kindle itself**: the parts that only exist on the device
-(stopping/starting `lab126_gui`, FBInk drawing, touch-to-exit via `/dev/input`) are checked on the
+missing config, stop, and leaving by itself once its token is revoked. **Not yet run on the Kindle itself**: the parts that only exist on the device
+(stopping/starting `lab126_gui`, FBInk drawing) are checked on the
 first install (see Troubleshooting).
 
 ## Install (Windows, Kindle as drive E:)
@@ -48,31 +49,21 @@ and a backend version that has `/api/kindle/dashboard.png` (deployed from `main`
    curl.exe -s -o NUL -w "%{http_code}`n" https://solar-backend-9mkn.onrender.com/api/kindle/dashboard.png
    ```
 
-2. **Create a device token** (owner or editor of the plant). There is no UI for this yet; use the API:
+2. **Connect the Kindle by USB** (it appears as `E:`) and run, from the repo folder:
 
    ```powershell
-   $api  = "https://solar-backend-9mkn.onrender.com"
-   $c    = Get-Credential -Message "Solar app login"          # your e-mail + password
-   $body = @{ email = $c.UserName; password = $c.GetNetworkCredential().Password } | ConvertTo-Json
-   $jwt  = (Invoke-RestMethod "$api/api/auth/login" -Method Post -ContentType application/json -Body $body).access_token
-   $h    = @{ Authorization = "Bearer $jwt" }
-   Invoke-RestMethod "$api/api/plants" -Headers $h | Select-Object id, name    # find your plant id
-   $dev  = Invoke-RestMethod "$api/api/plants/1/kindle/devices" -Method Post -Headers $h `
-             -ContentType application/json -Body '{"name": "Kindle PW3"}'
-   $dev.token        # shown only once
+   powershell -NoProfile -ExecutionPolicy Bypass -File kindle\new_token.ps1
    ```
 
-3. **Connect the Kindle by USB** (it appears as `E:`) and write the config (LF line endings; a file
-   saved with Notepad also works, the script strips `\r`):
-
-   ```powershell
-   New-Item -ItemType Directory -Force E:\solar | Out-Null
-   [IO.File]::WriteAllText("E:\solar\config", "BACKEND_URL=$api`nDEVICE_TOKEN=$($dev.token)`n")
-   ```
+   A Windows sign-in dialog asks for your app login (owner or editor; the password is not saved).
+   The script creates a device token, writes `E:\solar\config` (LF line endings) without printing
+   the token, and checks it with one real dashboard fetch. Use `-Drive F:` if the Kindle has another
+   letter. (By hand: `POST /api/plants/{id}/kindle/devices` returns the token once; the config is
+   `BACKEND_URL=...` and `DEVICE_TOKEN=...` lines.)
 
    Optional settings are listed in [`config.example`](config.example).
 
-4. **Copy the two scriptlets** into the Kindle's `documents` folder:
+3. **Copy the two scriptlets** into the Kindle's `documents` folder:
 
    ```powershell
    Copy-Item kindle\solar_dashboard.sh, kindle\stop_dashboard.sh E:\documents\
@@ -80,24 +71,31 @@ and a backend version that has `/api/kindle/dashboard.png` (deployed from `main`
 
    They must keep LF line endings (the repo's `.gitattributes` makes sure of that on checkout).
 
-5. **Eject** the Kindle in Windows, unplug it, turn **Wi-Fi on**, and tap **Solar Dashboard** in the
+4. **Eject** the Kindle in Windows, unplug it, turn **Wi-Fi on**, and tap **Solar Dashboard** in the
    library. "Solar Dashboard starting..." appears, the UI goes away after a few seconds and the
    dashboard follows (up to ~2 minutes if Render was asleep).
 
 ## Stop it
 
-* **Touch the screen**: the dashboard stops, the screensaver is enabled again and the normal UI
-  comes back after ~30-60 s. (Any input device counts, so the power button may work too.)
-* With `STOP_UI=0` the library stays underneath: tap the screen to see it and tap **Stop Dashboard**.
-* Last resort: hold the power button ~40 s to restart the Kindle. The dashboard is never started
-  at boot, so a restart always returns to the normal Kindle.
+Touches are ignored, and the Kindle asks the server for nothing beyond its normal refreshes.
 
-To retire a Kindle, revoke its token (it gets `403` from then on):
+* **From the laptop (the off switch):**
 
-```powershell
-Invoke-RestMethod "$api/api/plants/1/kindle/devices" -Headers $h            # list: id, name, last_seen_at
-Invoke-RestMethod "$api/api/plants/1/kindle/devices/<id>" -Method Delete -Headers $h
-```
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File kindle\remote_stop.ps1
+  ```
+
+  It signs in, revokes the Kindle's device token and tells you when the Kindle will notice: at its
+  next scheduled refresh (within 30 min during the day; after 21:00 not before 06:00) the server
+  answers `403`, and the Kindle leaves the dashboard by itself. The screensaver comes back and the
+  normal Kindle screen returns after a loading screen of ~30-60 s.
+* **Right now, at the Kindle:** hold the power button ~40 s to restart it. The dashboard is never
+  started at boot, so a restart always returns to the normal Kindle.
+* **Start again:** connect it by USB, run `new_token.ps1` (the old token stays revoked), eject and
+  tap **Solar Dashboard**.
+* Prefer touch-to-exit (e.g. on a desk)? Put `TOUCH_TO_EXIT=1` in the config: the first touch then
+  runs `stop_dashboard.sh`. With `STOP_UI=0` the library stays underneath and the **Stop Dashboard**
+  scriptlet can be tapped.
 
 ## Troubleshooting
 
@@ -107,11 +105,10 @@ The log is `solar\log.txt` on the USB drive (`/mnt/us/solar/log.txt`, rotated at
 | Symptom | Cause / fix |
 |---|---|
 | Nothing happens when tapping "Solar Dashboard" | Check `log.txt`. "missing or incomplete config": create `solar\config` (step 3). |
-| "Solar: device token rejected" at the bottom | The token is wrong or revoked: create a new one, update `DEVICE_TOKEN`. The script re-reads the config before every update. |
+| "Solar: device token rejected" at the bottom | The token in the config is wrong (`401`): run `new_token.ps1`. A *revoked* token (`403`) does not show this: the Kindle leaves the dashboard instead. |
 | "Solar: no update, next try HH:MM" | No Wi-Fi or the backend did not answer within 4 tries. The old image stays up; the header's "Updated HH:MM" shows its age. |
 | "STALE: last reading ... ago" on the dashboard | The backend has no fresh inverter reading (SEMS polling stopped or Render asleep). Not a Kindle problem. |
 | The UI does not stop / the clock bar draws over the dashboard | The UI job name differs on this firmware. Run `initctl list` (SSH/KUAL) and adapt `ui_stop` in `solar_dashboard.sh`, or set `STOP_UI=0`. |
-| Touching the screen does not exit | The touch device could not be read. Hold power ~40 s to restart; then set `STOP_UI=0` and use the Stop Dashboard scriptlet. |
 | `sh: ...\r: not found` in the log | A script has Windows line endings. Re-copy from a fresh checkout. |
 | Ghosting | Lower `FULL_REFRESH_EVERY` (e.g. 3). |
 | Picture rotated / wrong size | `ROTATE` (degrees clockwise) and `WIDTH`/`HEIGHT` are passed to the server, e.g. a landscape mount: `WIDTH=1448`, `HEIGHT=1072`, `ROTATE=90`. |
