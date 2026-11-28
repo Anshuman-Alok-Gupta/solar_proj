@@ -12,6 +12,7 @@ Other sizes scale proportionally.
 
 from __future__ import annotations
 
+import calendar
 import io
 import math
 import threading
@@ -29,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import DataSource, Forecast, ModelVersion, Plant
 from app.services import analytics
+from app.services import bills as bills_svc
 
 FONT_DIR = Path(__file__).resolve().parents[1] / "assets" / "fonts"
 BASE_W, BASE_H = 1072, 1448
@@ -84,6 +86,12 @@ class Snapshot:
     month_kwh: float | None = None
     month_savings: float | None = None
     month_savings_note: str | None = None  # why there is no estimate
+    # Savings to date as on the web Overview: measured from uploaded bills, tariff estimate for the
+    # days no bill covers yet (since the last meter reading). None without bills with savings.
+    saved_to_date: float | None = None
+    saved_measured: float | None = None
+    saved_estimated: float | None = None
+    bill_status: tuple[str, str] | None = None  # ("ok" | "due" | "none", text)
 
 
 def sun_times(day: date, lat: float, lon: float, tz: ZoneInfo) -> tuple[datetime, datetime] | None:
@@ -177,6 +185,29 @@ def next_refresh(now_local: datetime) -> str:
     return f"{nxt // 60:02d}:{nxt % 60:02d}"
 
 
+def _add_month(d: date) -> date:
+    y, m = (d.year + 1, 1) if d.month == 12 else (d.year, d.month + 1)
+    return d.replace(year=y, month=m, day=min(d.day, calendar.monthrange(y, m)[1]))
+
+
+def bill_status(bills: list[Any], today: date) -> tuple[str, str]:
+    """Has the latest electricity bill been uploaded?
+
+    MSEDCL bills come about once a month on a similar date, and a bill's month is the month of
+    its bill date. The next bill is expected one month after the latest bill's date (or 5 days
+    after its meter reading when the date is missing); once that day has passed without it, the
+    uploaded bill's month is behind and a reminder is shown.
+    """
+    if not bills:
+        return "none", "No electricity bill uploaded yet"
+    latest = max(bills, key=lambda b: b.bill_month)
+    issued = latest.bill_date or latest.reading_to + timedelta(days=5)
+    expected = _add_month(issued)
+    if today >= expected:
+        return "due", f"{expected:%B} bill not uploaded yet"
+    return "ok", f"{latest.bill_month:%B} bill uploaded"
+
+
 def _forecast_for(db: Session, plant: Plant, target: date) -> tuple[dict[str, Any] | None, str | None]:
     """Latest stored forecast for ``target``; hidden when its model was trained on synthetic data."""
     row = db.execute(
@@ -257,6 +288,14 @@ def collect(db: Session, plant: Plant, now: datetime | None = None) -> Snapshot:
             snap.month_savings_note = (
                 "tariff not set" if "tariff" in sv["missing_inputs"][0] else "usage not set"
             )
+
+    overview = bills_svc.bills_overview(db, plant)
+    to_date = overview["summary"].get("to_date")
+    if to_date and to_date.get("total") is not None:
+        snap.saved_to_date = to_date["total"]
+        snap.saved_measured = to_date.get("measured")
+        snap.saved_estimated = to_date.get("estimated")
+    snap.bill_status = bill_status([b for b, _ in overview["bills"]], today)
     return snap
 
 
@@ -519,6 +558,15 @@ def _cap(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
+def _saved_split(snap: Snapshot) -> str:
+    parts = []
+    if snap.saved_measured is not None:
+        parts.append(f"{fmt_money(snap.saved_measured, snap.currency)} from bills")
+    if snap.saved_estimated:
+        parts.append(f"{fmt_money(snap.saved_estimated, snap.currency)} est.")
+    return " · ".join(parts)
+
+
 def _savings_value(snap: Snapshot) -> str:
     return fmt_money(snap.month_savings, snap.currency) if snap.month_savings is not None else "—"
 
@@ -555,16 +603,22 @@ def _draw_day(c: Canvas, snap: Snapshot):
     if rng:
         c.text(M, 1144, _cap(rng), 34)
 
-    # this month
+    # this month + savings (from the bills when there are any)
     c.hline(1176, width=3)
     c.text(M, 1226, "THIS MONTH", 34, True)
-    c.text(560, 1226, "SAVED (ESTIMATE)", 34, True)
     month = fmt_kwh(snap.month_kwh) if snap.month_kwh is not None else "—"
     _value_unit(c, M, 1318, month, 80, "kWh", 44)
-    sv = _savings_value(snap)
-    c.text(560, 1318, sv, c.fit(sv, 80, True, R - 560), True)
-    if snap.month_savings_note:
-        c.text(560 + c.width(sv, 80, True) + 24, 1318, f"({snap.month_savings_note})", 32)
+    if snap.saved_to_date is not None:
+        c.text(560, 1226, "SAVED SO FAR", 34, True)
+        sv = fmt_money(snap.saved_to_date, snap.currency)
+        c.text(560, 1318, sv, c.fit(sv, 80, True, R - 560), True)
+        c.text(560, 1362, c.ellipsize(_saved_split(snap), 28, False, R - 560), 28)
+    else:
+        c.text(560, 1226, "SAVED (ESTIMATE)", 34, True)
+        sv = _savings_value(snap)
+        c.text(560, 1318, sv, c.fit(sv, 80, True, R - 560), True)
+        if snap.month_savings_note:
+            c.text(560 + c.width(sv, 80, True) + 24, 1318, f"({snap.month_savings_note})", 32)
 
 
 def _draw_night(c: Canvas, snap: Snapshot, refresh: str):
@@ -601,11 +655,21 @@ def _draw_night(c: Canvas, snap: Snapshot, refresh: str):
 
     month = fmt_kwh(snap.month_kwh) if snap.month_kwh is not None else "—"
     line = f"This month {month} kWh"
-    if snap.month_savings is not None:
+    if snap.saved_to_date is not None:
+        line += f" · saved so far {fmt_money(snap.saved_to_date, snap.currency)}"
+    elif snap.month_savings is not None:
         line += f" · saved {_savings_value(snap)} (est.)"
     elif snap.month_savings_note:
         line += f" · savings: {snap.month_savings_note}"
     c.text(M, 1090, c.ellipsize(line, 40, False, R - M), 40)
+
+    # electricity bill: a reminder when the month's bill is missing, a tick when it is in
+    if snap.bill_status and not snap.offline:
+        kind, text = snap.bill_status
+        if kind == "ok":
+            c.text(M, 1180, f"✓ {text}", 38)
+        else:
+            c.pill(M, 1180, f"Reminder: {text}" if kind == "due" else text, 36)
 
     if not snap.offline and _refresh_is_far(snap.now_local, refresh):
         c.text(BASE_W / 2, 1300, f"Next update {refresh}", 56, True, anchor="ms")

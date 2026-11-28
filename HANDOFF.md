@@ -166,7 +166,9 @@ Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README
   returns the raw `kd_...` token once (SHA-256 stored, migration `0006`), `GET` lists, `DELETE /{device_id}`
   revokes. A token opens nothing else: it is not a JWT, so every other route returns 401.
 * **Renderer** `app/services/kindle_render.py`: `collect()` reads `analytics.summary` / `intraday` / `savings`
-  (this month) and the latest stored forecast (anomalies are not shown on the Kindle); `draw()` lays out the day screen,
+  (this month), `bills.bills_overview` ("Saved so far" = `summary.to_date`: bills measured + estimate for unbilled
+  days; `bill_status()` reminds when the bill due a month after the latest bill date is missing) and the latest
+  stored forecast (anomalies are not shown on the Kindle); `draw()` lays out the day screen,
   the night screen (after sunset or before sunrise, NOAA sunrise/sunset from the plant's lat/lon: generated
   today/yesterday and `summary.lifetime_kwh` "since" the first data day as two rows) or
   "No data yet". Readings older than 45 min switch to the calm screen with "No live data since HH:MM" (no alarm styling),

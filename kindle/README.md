@@ -27,6 +27,12 @@ HH:MM" instead.)
   at 21:00, then nothing until 06:00. Each request retries 4 times with backoff (20/40/80/160 s) and
   a 120 s timeout, because Render's free tier needs about a minute to wake up.
 * Every 6th update is a full flashing refresh to clear ghosting.
+* **Savings** use your electricity bills: "Saved so far" is the web Overview's figure, measured from the
+  uploaded bills plus the tariff estimate for days no bill covers yet (since the last meter reading).
+  Without any bill it falls back to this month's tariff estimate ("SAVED (ESTIMATE)").
+* **Bill reminder** (calm screen): "✓ October bill uploaded" while the latest bill is in; once the next
+  bill is due (one month after the latest bill date) and missing, a black "Reminder: November bill not
+  uploaded yet" until you upload it in the web app (Bills).
 * **No error screens.** When something is wrong the calm screen is shown instead (generated
   today + total generated, forecast, this month):
   * the inverter or SEMS stops reporting in daylight: the server draws it, with "No live data
