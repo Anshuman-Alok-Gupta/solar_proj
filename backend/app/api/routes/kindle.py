@@ -107,6 +107,9 @@ def dashboard_png(
     h: int = Query(kindle_render.BASE_H, ge=200, le=2400),
     rotate: int = Query(0, description="degrees clockwise: 0, 90, 180 or 270"),
     plant_id: int | None = Query(None, ge=1, description="optional check: must be the token's plant"),
+    layout: str = Query(
+        "auto", pattern="^(auto|offline)$", description="offline = calm copy the Kindle shows when offline"
+    ),
 ) -> Response:
     if rotate not in (0, 90, 180, 270):
         raise HTTPException(422, "rotate must be 0, 90, 180 or 270")
@@ -118,13 +121,20 @@ def dashboard_png(
 
     battery = _battery(x_battery)
     refresh = x_next_refresh.strip() if x_next_refresh and _HHMM.match(x_next_refresh.strip()) else None
-    key = (device.plant_id, w, h, rotate, battery, refresh)
+    key = (device.plant_id, w, h, rotate, battery, refresh, layout)
     png = kindle_render.png_cache.get(key)
     cache = "hit"
     if png is None:
         cache = "miss"
         png = kindle_render.render_dashboard(
-            db, device.plant, width=w, height=h, rotate=rotate, battery=battery, refresh=refresh
+            db,
+            device.plant,
+            width=w,
+            height=h,
+            rotate=rotate,
+            battery=battery,
+            refresh=refresh,
+            layout=layout,
         )
         kindle_render.png_cache.put(key, png)
     return Response(png, media_type="image/png", headers={"Cache-Control": "no-store", "X-Cache": cache})

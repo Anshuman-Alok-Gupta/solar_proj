@@ -168,7 +168,8 @@ Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README
   (this month), the latest stored forecast and up to 2 open anomalies; `draw()` lays out the day screen,
   the night screen (after sunset or before sunrise, NOAA sunrise/sunset from the plant's lat/lon: generated
   today/yesterday and `summary.lifetime_kwh` "since" the first data day as two rows) or
-  "No data yet". Readings older than 45 min are flagged "STALE", except when they stopped around sunset and it is
+  "No data yet". Readings older than 45 min switch to the calm screen with "No live data since HH:MM" (no alarm styling),
+  except when they stopped around sunset and it is
   still dark (`inverter_asleep`: the inverter is offline at night and SEMS keeps its last timestamp) and not shown as "now"; synthetic rows are
   excluded by the analytics services and forecasts whose model was trained on synthetic data are hidden.
   Fonts: DejaVu Sans (bundled under `app/assets/fonts`, licence file alongside).
@@ -180,8 +181,9 @@ Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README
   committed images).
 * **Kindle side** (`kindle/`): `solar_dashboard.sh` (scriptlet; starts a `setsid`/`nohup` loop and exits),
   `stop_dashboard.sh`, `config.example`. Files must stay LF (`.gitattributes`). Loop: config from
-  `/mnt/us/solar/config`, screensaver off, UI stopped (`STOP_UI=1`), refresh every 30 min 06:00–19:30 IST +
-  21:00, `curl -m 120` with 4 tries, atomic `mv`, FBInk full refresh every 6th update, log rotated at 64 KB,
+  `/mnt/us/solar/config`, screensaver off, UI stopped (`STOP_UI=1`), refresh every 15 min 06:00–19:30 IST +
+  21:00, `curl -m 120` with 4 tries, atomic `mv`, FBInk full refresh every 6th update, after each good update an offline copy
+  (`?layout=offline`, saved as `offline.png`) that is shown instead of an error when an update fails, log rotated at 64 KB,
   pid file against double starts. Touches are ignored (`TOUCH_TO_EXIT=0` default, dedicated wall display);
   the off switch is revoking the token from the laptop (`kindle/remote_stop.ps1`): the next scheduled fetch gets
   403 and the loop runs `stop_dashboard.sh`. `kindle/new_token.ps1` creates a token and writes `E:\solar\config`. The Kindle runs on a USB power supply, so it is not suspended between updates.
