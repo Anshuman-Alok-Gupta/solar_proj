@@ -22,6 +22,7 @@ GoodWe SEMS+, architected for multiple plants.
 | **Anomaly Centre** | Unexpected drops, zero days, missing data, intraday swings, underperformance streaks, data-quality flags, Isolation Forest; each with evidence and recommended checks |
 | **AI Energy Analyst** | Chat grounded by 12 backend tools; works with any OpenAI-compatible LLM (free tiers included) or Anthropic; tool trace shown per answer |
 | **Reports** | Daily / weekly / monthly performance reports with weather context, anomalies, forecast accuracy and savings; CSV export |
+| **Kindle display** | A jailbroken Kindle as an e-ink wall display: the backend renders a grayscale PNG (today, now, power curve, forecast, month, savings, alerts; night screen after sunset), the Kindle fetches it with a read-only device token (`kindle/`) |
 | **Security** | JWT auth, plant-level access control, secrets server-side only, input validation, masked identifiers |
 
 ## Screenshots
@@ -41,6 +42,8 @@ Next.js 16 (TS, Tailwind, shadcn/ui, Recharts)  ──JWT──▶  FastAPI + SQ
                                                              ├─ Open-Meteo (forecast / ERA5 / hist. forecast)
                                                              └─ any OpenAI-compatible LLM (or Anthropic)
 ```
+
+Kindle e-ink dashboard: [`kindle/README.md`](kindle/README.md) (sample: `docs/screenshots/kindle-dashboard.png`).
 
 Full description and decision log: `docs/architecture.md`. ML methodology and results: `docs/experiments.md`.
 
@@ -67,6 +70,7 @@ docker compose up --build    # db + backend (auto-migrate) + frontend
 ```
 backend/   FastAPI app (app/api, app/services, app/ingestion, app/integrations, app/ml, app/ai), alembic, tests
 frontend/  Next.js app (src/app pages, src/components, src/lib)
+kindle/    Kindle e-ink dashboard scriptlets, config example and install guide
 docs/      architecture.md, experiments.md
 data/      models/ (artifacts, gitignored), uploads/ (gitignored), samples/
 ```

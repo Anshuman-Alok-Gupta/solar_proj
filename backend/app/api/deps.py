@@ -96,6 +96,16 @@ def get_owned_plant(plant: PlantDep, db: DB, user: CurrentUser) -> Plant:
 PlantOwnerDep = Annotated[Plant, Depends(get_owned_plant)]
 
 
+def get_editable_plant(plant: PlantDep, db: DB, user: CurrentUser) -> Plant:
+    """Owners, superusers and editors (also for reads, e.g. listing device tokens)."""
+    if plant_role(db, plant, user) not in ("owner", PlantRole.EDITOR.value):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the plant owner or an editor can do this")
+    return plant
+
+
+PlantEditorDep = Annotated[Plant, Depends(get_editable_plant)]
+
+
 def user_plants(db: Session, user: User) -> list[Plant]:
     stmt = select(Plant).order_by(Plant.id)
     if not user.is_superuser:

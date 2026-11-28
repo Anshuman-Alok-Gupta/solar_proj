@@ -151,6 +151,39 @@ Latest local run (2026-11-12): see the bottom of this file.
 
 `/bills` (API `/api/plants/{id}/bills`): `POST /parse` reads an MSEDCL e-bill PDF in memory with `pypdf` and returns the numbers for review (nothing saved); `POST` saves (replaces the bill for the same month), `PUT /{id}`, `DELETE /{id}`, `GET` lists bills with per-bill analysis and a summary. The reader locates fields from the English labels and table positions (the Marathi labels use a legacy font that does not extract). Privacy: allow-listed numbers only; the `utility_bills` table has no columns for personal details; the PDF is never written to disk or stored; the browser renames the upload to `bill.pdf`; the AI analyst has no bill tool. Real sample bills belong in `data/samples/private/bills/` (git-ignored); `tests/test_bills.py` uses a synthetic bill with fake details and additionally checks any real bills present on the machine.
 
+### Kindle e-ink dashboard
+
+A jailbroken Kindle (Paperwhite 3, FW 5.9.7, WinterBreak + FBInk) shows the plant as a wall display.
+Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README.md).
+
+* **API.** `GET /api/kindle/dashboard.png` with header `X-Device-Token` (never a query param); optional
+  `w`, `h` (200–2400, default 1072×1448), `rotate` (0/90/180/270, clockwise), `plant_id` (must match the
+  token's plant), headers `X-Battery` (footer) and `X-Next-Refresh` (HH:MM). Returns an 8-bit grayscale PNG
+  snapped to the 16 e-ink grey levels, `Cache-Control: no-store`, `X-Cache: hit|miss`. Missing/unknown token
+  → 401, revoked → 403. Updates `kindle_devices.last_seen_at`.
+* **Tokens.** Owner/editor only (`PlantEditorDep`): `POST /api/plants/{id}/kindle/devices` `{"name": ...}`
+  returns the raw `kd_...` token once (SHA-256 stored, migration `0006`), `GET` lists, `DELETE /{device_id}`
+  revokes. A token opens nothing else: it is not a JWT, so every other route returns 401.
+* **Renderer** `app/services/kindle_render.py`: `collect()` reads `analytics.summary` / `intraday` / `savings`
+  (this month), the latest stored forecast and up to 2 open anomalies; `draw()` lays out the day screen,
+  the night screen (after sunset or before sunrise, NOAA sunrise/sunset from the plant's lat/lon: generated
+  today/yesterday and `summary.lifetime_kwh` "since" the first data day as two rows) or
+  "No data yet". Readings older than 45 min are flagged "STALE", except when they stopped around sunset and it is
+  still dark (`inverter_asleep`: the inverter is offline at night and SEMS keeps its last timestamp) and not shown as "now"; synthetic rows are
+  excluded by the analytics services and forecasts whose model was trained on synthetic data are hidden.
+  Fonts: DejaVu Sans (bundled under `app/assets/fonts`, licence file alongside).
+* **Cache.** In-process, 5 min, keyed by plant + size + rotation + battery + next-refresh, max 32 entries
+  (~40 KB each). Auth runs before the cache, so revoking is immediate.
+* **Sample render** for layout checks (read-only, refuses non-local DBs):
+  `cd backend; uv run python scripts/render_kindle_sample.py ..\docs\screenshots\kindle-dashboard.png --at 2026-11-12T12:45 --name "Home rooftop" --battery 87`
+  (`--at` pins the clock so a past day of a local copy looks live; `--name` keeps personal names out of
+  committed images).
+* **Kindle side** (`kindle/`): `solar_dashboard.sh` (scriptlet; starts a `setsid`/`nohup` loop and exits),
+  `stop_dashboard.sh`, `config.example`. Files must stay LF (`.gitattributes`). Loop: config from
+  `/mnt/us/solar/config`, screensaver off, UI stopped (`STOP_UI=1`), refresh every 30 min 06:00–19:30 IST +
+  21:00, `curl -m 120` with 4 tries, atomic `mv`, FBInk full refresh every 6th update, log rotated at 64 KB,
+  pid file against double starts, touch anywhere to exit. The Kindle runs on a USB power supply, so it is not suspended between updates.
+
 ### Docker / self-hosted
 
 * `docker compose up --build` starts `db`, `backend` (runs migrations, then uvicorn) and `frontend` (standalone Next build). Set secrets in `.env` first; change `NEXT_PUBLIC_API_BASE_URL` build arg to the public backend URL.
@@ -161,12 +194,13 @@ Latest local run (2026-11-12): see the bottom of this file.
 
 See `PROJECT_STATUS.md` → "Incomplete / next priorities".
 
-## 10. Latest test summary (2026-11-13, local Windows machine)
+## 10. Latest test summary (2026-11-13, local Windows machine; backend re-run 2026-11-28)
 
 | Check | Result |
 |---|---|
 | `uv run ruff check .` (backend) | All checks passed |
-| `uv run pytest -q` (backend, PostgreSQL 18, `solar_test` DB) | **67 passed** in ~85 s |
+| `uv run pytest -q` (backend, PostgreSQL 18, `solar_test` DB) | **81 passed** in ~85 s (2026-11-28, incl. 14 Kindle tests) |
+| Kindle scripts (2026-11-28) | `dash -n` clean; end-to-end loop under `dash` with stubbed `fbink`/`lipc` against a local backend; not yet run on the device |
 | `npx tsc --noEmit` (frontend) | clean |
 | `npm run lint` (frontend) | 0 errors, 1 intentional warning (hard redirect on 401) |
 | `npm test` (frontend, Vitest) | **22 passed** |
