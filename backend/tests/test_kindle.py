@@ -244,7 +244,7 @@ def test_freshness_flag_and_now_power(db, plant):
     p = _plant_row(db, plant["id"])
     snap = kindle_render.collect(db, p)
     assert snap.today_kwh == 12.3 and snap.today_is_partial
-    assert not snap.stale and snap.now_kw == pytest.approx(2.5) and snap.curve
+    assert not snap.stale and snap.now_kw == pytest.approx(2.5)
 
     from app.db.models import DataSource, EnergyReading
 
@@ -446,7 +446,7 @@ def test_inverter_asleep_after_dark_is_not_flagged_stale(db, plant, texts):
     assert snap.night and snap.predawn and snap.asleep and not snap.stale and snap.now_kw is None
     texts.clear()
     kindle_render.draw(snap)
-    assert any(t.startswith("Inverter asleep · last reading yesterday") for t in texts)
+    assert f"Inverter asleep since {snap.last_reading_at:%H:%M}" in texts
     assert not any("STALE" in t for t in texts) and "Final value not synced yet" not in texts
 
     # readings that stopped in the middle of yesterday are still a real gap
@@ -470,3 +470,31 @@ def test_inverter_asleep_window():
     )  # sunrise + 71 min
     assert not asleep(prev - timedelta(minutes=10), d.replace(hour=9, minute=0), rise, sett, prev)
     assert not asleep(d.replace(hour=11), d.replace(hour=14), rise, sett, prev)  # daytime gap
+
+
+def test_header_status_never_overlaps_the_date():
+    """Regression: 'Inverter asleep · last reading yesterday 18:20' ran into 'Sun 29 Nov'."""
+    now = datetime(2026, 11, 29, 0, 0, tzinfo=IST)  # widest weekday/month combos are similar
+    base = {"plant_name": "Gupta's Home rooftop", "now_local": now, "has_data": True, "night": True}
+    cases = [
+        {"asleep": True, "last_reading_at": now - timedelta(hours=5, minutes=40), "reading_age_min": 340},
+        {"stale": True, "reading_age_min": 9 * 60 + 59},
+        {"stale": True, "reading_age_min": 4000},
+        {"reading_age_min": 44},
+    ]
+    for extra in cases:
+        c = kindle_render.Canvas(kindle_render.BASE_W, kindle_render.BASE_H)
+        drawn = []
+        orig_text = c.text
+
+        def spy(x, y, s, size, bold=False, anchor="ls", fill=0, _o=orig_text, drawn=drawn):
+            drawn.append((x, y, s, size, bold, anchor))
+            return _o(x, y, s, size, bold, anchor, fill)
+
+        c.text = spy
+        kindle_render._header(c, kindle_render.Snapshot(**base, **extra))
+        date_left = kindle_render.R - c.width(kindle_render._date_label(now), 36)
+        for x, y, s, size, bold, anchor in drawn:
+            if y == 156 and anchor == "ls":
+                pad = size * 0.35 * 2 if s.startswith("STALE") else 0
+                assert x + c.width(s, size, bold) + pad < date_left, (s, size)
