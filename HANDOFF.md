@@ -75,6 +75,7 @@ Still unknown: true panel tilt (18° assumed) and installation cost (for payback
 * **SEMS "Inverter Operation Report" (xlsx)** – one day, indicators as rows, 5-minute slots as columns; detected and unpivoted automatically (`app/ingestion/wide_reports.py`). Maps to `power_w` (kW→W) and `temperature_c`; interval energy = power × 5 min; aggregated to a daily row (`derived_from=interval_aggregate`, lower precedence than SEMS API daily values).
 * **SEMS "Inverter Statistical Report" (xlsx)** – date columns, `Energy Generation(kWh)` row → daily rows.
 * **Generic CSV/XLSX** – any table with a date/timestamp column plus generation / power / cumulative energy columns; roles are suggested and confirmed in the UI. Supported roles: `backend/app/ingestion/inspect.py::ROLES`.
+* Interval readings are unique per (plant, inverter, ts). An uploaded SEMS report has no inverter while the automatic SEMS power curve does, so both copies of a slot are stored; readers (`analytics.intraday`, the intraday swing detector) apply `energy_store.one_reading_per_slot` and keep the SEMS reading (same precedence as daily rows). Nothing is deleted.
 * Timestamps without a zone are interpreted in the plant timezone (override per import with `mapping.timezone`); stored in UTC; daily rows use local civil dates.
 
 ## 5. Database
