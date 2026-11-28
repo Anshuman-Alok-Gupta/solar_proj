@@ -22,7 +22,7 @@ GoodWe SEMS+, architected for multiple plants.
 | **Anomaly Centre** | Unexpected drops, zero days, missing data, intraday swings, underperformance streaks, data-quality flags, Isolation Forest; each with evidence and recommended checks |
 | **AI Energy Analyst** | Chat grounded by 12 backend tools; works with any OpenAI-compatible LLM (free tiers included) or Anthropic; tool trace shown per answer |
 | **Reports** | Daily / weekly / monthly performance reports with weather context, anomalies, forecast accuracy and savings; CSV export |
-| **Kindle display** | A jailbroken Kindle as an e-ink wall display: the backend renders a grayscale PNG (today, now, power curve, forecast, month, savings, alerts; night screen after sunset), the Kindle fetches it with a read-only device token (`kindle/`) |
+| **Kindle display** | A jailbroken Kindle as an e-ink wall display: the backend renders a grayscale PNG (today, now, power curve, forecast, month, savings; night screen after sunset), the Kindle fetches it with a read-only device token (`kindle/`) |
 | **Security** | JWT auth, plant-level access control, secrets server-side only, input validation, masked identifiers |
 
 ## Screenshots

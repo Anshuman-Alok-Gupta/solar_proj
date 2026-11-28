@@ -2,7 +2,7 @@
 
 Turns a jailbroken Kindle into a wall display for the plant: today's kWh in huge digits, power now,
 today's 5-minute power curve, tomorrow's forecast with its range, this month's kWh and estimated
-savings, up to two open alerts and the Kindle's battery. After sunset it switches to a calm night
+savings and the Kindle's battery (alerts stay in the web app's Anomaly Centre). After sunset it switches to a calm night
 screen: generated today and total generated so far as two big rows, then tomorrow's forecast,
 this month and the next update time.
 

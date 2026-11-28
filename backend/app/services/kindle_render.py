@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import io
 import math
-import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -28,7 +27,7 @@ from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Anomaly, AnomalyStatus, DataSource, Forecast, ModelVersion, Plant
+from app.db.models import DataSource, Forecast, ModelVersion, Plant
 from app.services import analytics
 
 FONT_DIR = Path(__file__).resolve().parents[1] / "assets" / "fonts"
@@ -85,8 +84,6 @@ class Snapshot:
     month_kwh: float | None = None
     month_savings: float | None = None
     month_savings_note: str | None = None  # why there is no estimate
-    alerts: list[str] = field(default_factory=list)
-    open_alerts: int = 0
 
 
 def sun_times(day: date, lat: float, lon: float, tz: ZoneInfo) -> tuple[datetime, datetime] | None:
@@ -203,9 +200,6 @@ def _forecast_for(db: Session, plant: Plant, target: date) -> tuple[dict[str, An
     }, None
 
 
-_TITLE_DATE = re.compile(r"(\s+on|:)\s+\d{4}-\d{2}-\d{2}$")
-
-
 def collect(db: Session, plant: Plant, now: datetime | None = None) -> Snapshot:
     tz = ZoneInfo(plant.timezone or "UTC")
     now_local = (now or datetime.now(UTC)).astimezone(tz)
@@ -223,7 +217,6 @@ def collect(db: Session, plant: Plant, now: datetime | None = None) -> Snapshot:
         lifetime_kwh=s["lifetime_kwh"],
         data_since=date.fromisoformat(s["data_range"]["first"]) if s["data_range"] else None,
         month_kwh=s["this_month_kwh"],
-        open_alerts=s["open_anomalies"],
     )
 
     snap.sunrise, snap.sunset = _sun(plant, today, tz)
@@ -264,15 +257,6 @@ def collect(db: Session, plant: Plant, now: datetime | None = None) -> Snapshot:
             snap.month_savings_note = (
                 "tariff not set" if "tariff" in sv["missing_inputs"][0] else "usage not set"
             )
-
-    rows = db.scalars(
-        select(Anomaly)
-        .where(Anomaly.plant_id == plant.id, Anomaly.status == AnomalyStatus.OPEN)
-        .order_by(desc(Anomaly.date), desc(Anomaly.severity))
-        .limit(2)
-    ).all()
-    # titles often end with the ISO date; the short date prefix already says it
-    snap.alerts = [f"{a.date.day} {a.date:%b}: {_TITLE_DATE.sub('', a.title)}" for a in rows]
     return snap
 
 
@@ -315,6 +299,24 @@ def _font(px: int, bold: bool) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(str(FONT_DIR / ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")), px)
 
 
+@lru_cache(maxsize=1024)
+def _ink(s: str, px: int, bold: bool) -> tuple[int, int, float]:
+    """(first inked x, last inked x + 1, advance) of ``s`` drawn from x=0 on the baseline.
+
+    Glyphs have side bearings (a 240 px "9" starts ~12 px right of its origin), so text placed
+    by its layout box looks indented. Aligning the ink makes every row start on the same margin.
+    """
+    font = _font(px, bold)
+    advance = font.getlength(s)
+    pad = px
+    img = Image.new("L", (int(advance) + 2 * pad, 3 * px), 0)
+    ImageDraw.Draw(img).text((pad, 2 * px), s, font=font, anchor="ls", fill=255)
+    box = img.getbbox()
+    if box is None:
+        return 0, int(advance), advance
+    return box[0] - pad, box[2] - pad, advance
+
+
 class Canvas:
     """Draws in 1072x1448 design units, scaled to the requested size."""
 
@@ -345,7 +347,12 @@ class Canvas:
     def text(
         self, x: float, y: float, s: str, size: float, bold: bool = False, anchor: str = "ls", fill=BLACK
     ):
-        self.d.text((x * self.sx, y * self.sy), s, font=self.font(size, bold), anchor=anchor, fill=fill)
+        font = self.font(size, bold)
+        px = x * self.sx
+        if s.strip() and anchor[0] in "lr":  # put the visible ink exactly on the margin
+            left, right, advance = _ink(s, font.size, bold)
+            px += -left if anchor[0] == "l" else advance - right
+        self.d.text((px, y * self.sy), s, font=font, anchor=anchor, fill=fill)
 
     def rect(self, x0: float, y0: float, x1: float, y1: float, fill=None, outline=None, width: float = 0):
         self.d.rectangle(
@@ -414,7 +421,7 @@ def _footer(c: Canvas, snap: Snapshot, battery: int | None, refresh: str):
         return
     if battery is not None:
         if battery <= 15:
-            c.pill(M, y, f"Kindle battery {battery}% – charge", 32)
+            c.pill(M, y, f"Kindle battery {battery}% · charge it", 32)
         else:
             c.text(M, y, f"Kindle battery {battery}%", 32)
     if not (snap.has_data and calm(snap)):
@@ -485,7 +492,7 @@ def _value_unit(
         small = min(size, 64 if missing != "—" else 96)
         if size > 120:  # big hero slot: centre the phrase in it
             y -= (size - small) * 0.45
-        c.text(x + 8, y, missing, small, True)
+        c.text(x, y, missing, small, True)
         return x + c.width(missing, small, True)
     c.text(x, y, value, size, True)
     x += c.width(value, size, True)
@@ -499,7 +506,7 @@ def _value_unit(
 def _forecast_line(snap: Snapshot) -> tuple[str, str]:
     fc = snap.forecast
     if fc is None:
-        return "—", f"hidden: {snap.forecast_hidden_reason}" if snap.forecast_hidden_reason else ""
+        return "—", f"Hidden: {snap.forecast_hidden_reason}" if snap.forecast_hidden_reason else ""
     rng = ""
     if fc["lower_kwh"] is not None and fc["upper_kwh"] is not None:
         rng = f"likely {fmt_kwh(fc['lower_kwh'])}–{fmt_kwh(fc['upper_kwh'])} kWh"
@@ -508,21 +515,12 @@ def _forecast_line(snap: Snapshot) -> tuple[str, str]:
     return fmt_kwh(fc["predicted_kwh"]), rng
 
 
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
 def _savings_value(snap: Snapshot) -> str:
     return fmt_money(snap.month_savings, snap.currency) if snap.month_savings is not None else "—"
-
-
-def _alerts(c: Canvas, snap: Snapshot, top: float):
-    if not snap.alerts:
-        c.text(M, top + 62, "No alerts", 44, True)
-        return
-    lines = list(snap.alerts)
-    if snap.open_alerts > len(lines):
-        lines[-1] = f"{lines[-1]}  (+{snap.open_alerts - len(lines)} more)"
-    for i, a in enumerate(lines):
-        y = top + 46 + i * 46
-        c.rect(M, y - 22, M + 16, y - 6, fill=BLACK)
-        c.text(M + 32, y, c.ellipsize(a, 34, False, R - M - 32), 34)
 
 
 def _draw_day(c: Canvas, snap: Snapshot):
@@ -530,7 +528,7 @@ def _draw_day(c: Canvas, snap: Snapshot):
     # hero: today's energy, readable across the room
     c.text(M, 250, "TODAY SO FAR" if snap.today_is_partial else "TODAY", 40, True)
     value = fmt_kwh(snap.today_kwh) if snap.today_kwh is not None else "—"
-    _value_unit(c, M - 8, 462, value, 240, "kWh", 84, missing="No data for today yet")
+    _value_unit(c, M, 462, value, 240, "kWh", 84, missing="No data for today yet")
 
     # now + peak
     c.text(M, 548, "NOW", 40, True)
@@ -538,38 +536,35 @@ def _draw_day(c: Canvas, snap: Snapshot):
     if snap.now_kw is not None:
         _value_unit(c, x, 548, f"{snap.now_kw:.2f}", 84, "kW", 46)
     else:
-        c.text(x, 548, "inverter asleep" if snap.asleep else "no live reading", 40)
+        c.text(x, 548, "Inverter asleep" if snap.asleep else "No live reading", 40)
     if snap.peak_w is not None:
-        c.text(R, 548, f"peak {snap.peak_w / 1000:.2f} kW at {snap.peak_at}", 34, anchor="rs")
+        c.text(R, 548, f"Peak {snap.peak_w / 1000:.2f} kW at {snap.peak_at}", 34, anchor="rs")
     c.hline(584, width=3)
 
-    _chart(c, snap, 640, 880)
+    _chart(c, snap, 640, 930)
 
     # tomorrow's forecast
-    c.hline(952, width=3)
+    c.hline(1010, width=3)
     val, rng = _forecast_line(snap)
-    c.text(M, 1032, "Tomorrow", 50, True)
+    c.text(M, 1092, "Tomorrow", 50, True)
     _value_unit(
-        c, M + c.width("Tomorrow", 50, True) + 28, 1032, val, 80, "kWh", 44, missing="no forecast yet"
+        c, M + c.width("Tomorrow", 50, True) + 28, 1092, val, 80, "kWh", 44, missing="No forecast yet"
     )
     if val != "—":
-        rng = "forecast · " + rng if rng else "forecast"
+        rng = "Forecast · " + rng if rng else "Forecast"
     if rng:
-        c.text(M, 1082, rng, 34)
+        c.text(M, 1144, _cap(rng), 34)
 
     # this month
-    c.hline(1108, width=3)
-    c.text(M, 1154, "THIS MONTH", 34, True)
-    c.text(560, 1154, "SAVED (estimate)", 34, True)
+    c.hline(1176, width=3)
+    c.text(M, 1226, "THIS MONTH", 34, True)
+    c.text(560, 1226, "SAVED (ESTIMATE)", 34, True)
     month = fmt_kwh(snap.month_kwh) if snap.month_kwh is not None else "—"
-    _value_unit(c, M, 1244, month, 80, "kWh", 44)
+    _value_unit(c, M, 1318, month, 80, "kWh", 44)
     sv = _savings_value(snap)
-    c.text(560, 1244, sv, c.fit(sv, 80, True, R - 560), True)
+    c.text(560, 1318, sv, c.fit(sv, 80, True, R - 560), True)
     if snap.month_savings_note:
-        c.text(560 + c.width(sv, 80, True) + 24, 1244, f"({snap.month_savings_note})", 32)
-
-    c.hline(1272, width=3)
-    _alerts(c, snap, 1272)
+        c.text(560 + c.width(sv, 80, True) + 24, 1318, f"({snap.month_savings_note})", 32)
 
 
 def _draw_night(c: Canvas, snap: Snapshot, refresh: str):
@@ -585,24 +580,24 @@ def _draw_night(c: Canvas, snap: Snapshot, refresh: str):
         fc_label = "Tomorrow's forecast"
     c.text(M, 270, label, 44, True)
     missing = "No data for yesterday" if snap.predawn else "No data for today"
-    _value_unit(c, M - 10, 470, fmt_kwh(value) if value is not None else "—", 210, "kWh", 80, missing=missing)
+    _value_unit(c, M, 470, fmt_kwh(value) if value is not None else "—", 210, "kWh", 80, missing=missing)
     if partial and snap.stale and snap.night:
-        c.text(R, 270, "final value not synced yet", 34, anchor="rs")
+        c.text(R, 270, "Final value not synced yet", 34, anchor="rs")
 
     c.hline(530, width=3)
-    since = f"since {snap.data_since.day} {snap.data_since:%b %Y}" if snap.data_since else ""
+    since = f"Since {snap.data_since.day} {snap.data_since:%b %Y}" if snap.data_since else ""
     c.text(M, 600, "TOTAL GENERATED", 44, True)
     if since:
         c.text(R, 600, since, 36, anchor="rs")
     total = fmt_kwh(snap.lifetime_kwh) if snap.lifetime_kwh is not None else "—"
-    _value_unit(c, M - 10, 800, total, 210, "kWh", 80)
+    _value_unit(c, M, 800, total, 210, "kWh", 80)
     c.hline(860, width=3)
 
     c.text(M, 930, fc_label, 40, True)
     val, rng = _forecast_line(snap)
-    _value_unit(c, M + c.width(fc_label, 40, True) + 28, 930, val, 80, "kWh", 44, missing="none yet")
+    _value_unit(c, M + c.width(fc_label, 40, True) + 28, 930, val, 80, "kWh", 44, missing="None yet")
     if rng:
-        c.text(M, 984, rng, 36)
+        c.text(M, 984, _cap(rng), 36)
 
     month = fmt_kwh(snap.month_kwh) if snap.month_kwh is not None else "—"
     line = f"This month {month} kWh"
@@ -611,9 +606,6 @@ def _draw_night(c: Canvas, snap: Snapshot, refresh: str):
     elif snap.month_savings_note:
         line += f" · savings: {snap.month_savings_note}"
     c.text(M, 1090, c.ellipsize(line, 40, False, R - M), 40)
-    if snap.alerts:
-        more = f"{snap.open_alerts} alerts" if snap.open_alerts > 1 else "Alert"
-        c.text(M, 1150, c.ellipsize(f"{more}: {snap.alerts[0]}", 36, False, R - M), 36)
 
     if not snap.offline and _refresh_is_far(snap.now_local, refresh):
         c.text(BASE_W / 2, 1300, f"Next update {refresh}", 56, True, anchor="ms")
