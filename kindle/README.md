@@ -12,8 +12,8 @@ this month and the next update time.
 
 (Samples rendered from a local copy of the data with the clock pinned to 12 Nov 2026, see
 `backend/scripts/render_kindle_sample.py`; the night sample shows the "STALE" warning because that
-copy has no readings after 12:30. After sunset a normal sleeping inverter shows "Inverter asleep
-· last reading HH:MM" instead.)
+copy has no readings after 12:30. After sunset a normal sleeping inverter shows "Inverter asleep since
+HH:MM" instead.)
 
 ## How it works
 

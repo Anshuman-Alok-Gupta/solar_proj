@@ -353,18 +353,23 @@ def _header(c: Canvas, snap: Snapshot) -> float:
     c.text(R, 92, upd, 40, anchor="rs")
     name_w = R - M - c.width(upd, 40) - 32
     c.text(M, 92, snap.plant_name, c.fit(snap.plant_name, 56, True, name_w), True)
-    c.text(R, 156, _date_label(snap.now_local), 36, anchor="rs")
+    day = _date_label(snap.now_local)
+    c.text(R, 156, day, 36, anchor="rs")
+    avail = R - M - c.width(day, 36) - 28  # the status line must never run into the date
+
+    def status(text: str, bold: bool = False):
+        c.text(M, 156, text, c.fit(text, 36, bold, avail), bold)
+
     if snap.reading_age_min is None:
         if snap.has_data:
-            c.text(M, 156, "No live readings", 36, True)
+            status("No live readings", True)
     elif snap.asleep and snap.last_reading_at is not None:
-        t = snap.last_reading_at
-        when = f"{t:%H:%M}" if t.date() == snap.now_local.date() else f"yesterday {t:%H:%M}"
-        c.text(M, 156, f"Inverter asleep · last reading {when}", 36)
+        status(f"Inverter asleep since {snap.last_reading_at:%H:%M}")
     elif snap.stale:
-        c.pill(M, 156, f"STALE: last reading {fmt_age(snap.reading_age_min)} ago", 34)
+        text = f"STALE: last reading {fmt_age(snap.reading_age_min)} ago"
+        c.pill(M, 156, text, c.fit(text, 34, True, avail / 1.25))
     else:
-        c.text(M, 156, f"Live · reading {fmt_age(snap.reading_age_min)} ago", 36)
+        status(f"Live · reading {fmt_age(snap.reading_age_min)} ago")
     c.hline(190, width=5)
     return 190
 
