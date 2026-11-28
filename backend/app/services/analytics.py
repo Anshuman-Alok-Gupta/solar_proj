@@ -34,6 +34,7 @@ from app.db.models import (
     WeatherKind,
 )
 from app.services import tariff
+from app.services.energy_store import one_reading_per_slot
 
 
 def plant_today(plant: Plant) -> date:
@@ -438,23 +439,26 @@ def intraday(db: Session, plant: Plant, day: date) -> dict[str, Any]:
     tz = ZoneInfo(plant.timezone or "UTC")
     start = datetime.combine(day, datetime.min.time(), tzinfo=tz).astimezone(UTC)
     end = start + timedelta(days=1)
-    rows = db.execute(
-        select(
-            EnergyReading.ts,
-            EnergyReading.power_w,
-            EnergyReading.energy_kwh,
-            EnergyReading.temperature_c,
-            EnergyReading.source,
-            EnergyReading.quality_flags,
-        )
-        .where(
-            EnergyReading.plant_id == plant.id,
-            EnergyReading.ts >= start,
-            EnergyReading.ts < end,
-            EnergyReading.source != DataSource.SYNTHETIC,
-        )
-        .order_by(EnergyReading.ts)
-    ).all()
+    rows = one_reading_per_slot(
+        db.execute(
+            select(
+                EnergyReading.ts,
+                EnergyReading.power_w,
+                EnergyReading.energy_kwh,
+                EnergyReading.temperature_c,
+                EnergyReading.source,
+                EnergyReading.quality_flags,
+                EnergyReading.inverter_id,
+            )
+            .where(
+                EnergyReading.plant_id == plant.id,
+                EnergyReading.ts >= start,
+                EnergyReading.ts < end,
+                EnergyReading.source != DataSource.SYNTHETIC,
+            )
+            .order_by(EnergyReading.ts)
+        ).all()
+    )
     wx = db.execute(
         select(
             WeatherHourly.ts,
@@ -484,7 +488,7 @@ def intraday(db: Session, plant: Plant, day: date) -> dict[str, Any]:
                 "source": s.value,
                 "flags": f,
             }
-            for ts, p, e, t, s, f in rows
+            for ts, p, e, t, s, f, _inv in rows
         ],
         "weather_hourly": [
             {
@@ -497,7 +501,7 @@ def intraday(db: Session, plant: Plant, day: date) -> dict[str, Any]:
             }
             for ts, g, gt, c, t in wx
         ],
-        "sources": sorted({s.value for *_, s, _ in rows}),
+        "sources": sorted({r.source.value for r in rows}),
     }
 
 

@@ -38,6 +38,7 @@ from app.db.models import (
 from app.ml.inference import NoActiveModel, expected_for_dates, explain_prediction, observed_weather
 from app.ml.registry import get_active, load_artifact
 from app.services.analytics import plant_today
+from app.services.energy_store import one_reading_per_slot
 
 log = logging.getLogger(__name__)
 
@@ -126,20 +127,22 @@ def _weather_summary(w: pd.Series | None) -> dict[str, Any]:
 def detect_intraday_fluctuations(db: Session, plant: Plant, day: date) -> dict[str, Any] | None:
     tz = ZoneInfo(plant.timezone or "UTC")
     start = datetime.combine(day, datetime.min.time(), tzinfo=tz).astimezone(UTC)
-    rows = db.execute(
-        select(EnergyReading.ts, EnergyReading.power_w)
-        .where(
-            EnergyReading.plant_id == plant.id,
-            EnergyReading.ts >= start,
-            EnergyReading.ts < start + timedelta(days=1),
-            EnergyReading.source != DataSource.SYNTHETIC,
-            EnergyReading.power_w.is_not(None),
-        )
-        .order_by(EnergyReading.ts)
-    ).all()
+    rows = one_reading_per_slot(
+        db.execute(
+            select(EnergyReading.ts, EnergyReading.power_w, EnergyReading.inverter_id, EnergyReading.source)
+            .where(
+                EnergyReading.plant_id == plant.id,
+                EnergyReading.ts >= start,
+                EnergyReading.ts < start + timedelta(days=1),
+                EnergyReading.source != DataSource.SYNTHETIC,
+                EnergyReading.power_w.is_not(None),
+            )
+            .order_by(EnergyReading.ts)
+        ).all()
+    )
     if len(rows) < 50:
         return None
-    df = pd.DataFrame(rows, columns=["ts", "power_w"])
+    df = pd.DataFrame([(r.ts, r.power_w) for r in rows], columns=["ts", "power_w"])
     cap = (plant.capacity_kw or 5.0) * 1000
     step = df["ts"].diff().dt.total_seconds().median() / 60
     if step > 20:

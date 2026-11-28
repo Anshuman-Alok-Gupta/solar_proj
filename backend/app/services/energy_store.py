@@ -57,6 +57,26 @@ READING_UPDATE_COLS = (
 )
 
 
+def one_reading_per_slot(rows: list[Any]) -> list[Any]:
+    """Drop plant-level readings (no inverter) shadowed by an inverter reading at the same time.
+
+    Interval readings are unique per (plant, inverter, ts). An imported report has no inverter,
+    while SEMS readings carry it, so the same 5-minute slot can be stored twice (an uploaded SEMS
+    report plus the automatic SEMS power curve). Readers apply the usual precedence instead: at a
+    timestamp with an inverter reading of equal or higher precedence, the plant-level copy is
+    dropped. Rows need ``ts``, ``inverter_id`` and ``source``; nothing is deleted from the database.
+    """
+
+    def rank(source: Any) -> int:
+        return SOURCE_RANK.get(source.value if isinstance(source, DataSource) else str(source), 0)
+
+    best: dict[datetime, int] = {}
+    for r in rows:
+        if r.inverter_id is not None:
+            best[r.ts] = max(best.get(r.ts, 0), rank(r.source))
+    return [r for r in rows if r.inverter_id is not None or best.get(r.ts, -1) < rank(r.source)]
+
+
 def _rank_expr(column):
     # ``source`` is a PostgreSQL enum; compare as text so the CASE works for both the
     # table column and the ``excluded`` pseudo-row.
