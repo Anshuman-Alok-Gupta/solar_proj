@@ -542,3 +542,68 @@ def test_offline_copy_for_when_the_kindle_cannot_connect(client, auth, plant, db
     assert Image.open(io.BytesIO(off.content)).size == (1072, 1448)
 
     assert _png(client, token, layout="night").status_code == 422
+
+
+def test_bill_status_reminder_and_uploaded():
+    from types import SimpleNamespace
+
+    def bill(month, bill_date=None, reading_to=None):
+        return SimpleNamespace(bill_month=month, bill_date=bill_date, reading_to=reading_to)
+
+    status = kindle_render.bill_status
+    assert status([], date(2026, 11, 29)) == ("none", "No electricity bill uploaded yet")
+    oct_bill = bill(date(2026, 10, 1), bill_date=date(2026, 10, 20))
+    # the November bill is expected about a month after the October one
+    assert status([oct_bill], date(2026, 11, 19)) == ("ok", "October bill uploaded")
+    assert status([oct_bill], date(2026, 11, 20)) == ("due", "November bill not uploaded yet")
+    nov_bill = bill(date(2026, 11, 1), bill_date=date(2026, 11, 21))
+    assert status([oct_bill, nov_bill], date(2026, 11, 29)) == ("ok", "November bill uploaded")
+    # no bill date: 5 days after the meter reading; December rolls over to January
+    dec_bill = bill(date(2026, 12, 1), reading_to=date(2026, 12, 14))
+    assert status([dec_bill], date(2027, 1, 18)) == ("ok", "December bill uploaded")
+    assert status([dec_bill], date(2027, 1, 19)) == ("due", "January bill not uploaded yet")
+    # 31 Jan + one month = 28 Feb
+    jan_bill = bill(date(2027, 1, 1), bill_date=date(2027, 1, 31))
+    assert status([jan_bill], date(2027, 2, 28)) == ("due", "February bill not uploaded yet")
+
+
+def test_savings_come_from_uploaded_bills(client, auth, plant, db, texts):
+    from tests.test_bills import FAKE_CONSUMER, fake_bill_pdf
+
+    pid = plant["id"]
+    client.patch(f"/api/plants/{pid}", headers=auth, json={"tariff_export_per_kwh": 2.82})
+    seed_days(db, pid, n=40, start=date(2026, 9, 10))
+    _seed_today(db, pid, reading_age_min=3)
+    p = _plant_row(db, pid)
+
+    # no bills yet: this month's tariff estimate, and a reminder on the calm screen
+    snap = kindle_render.collect(db, p)
+    assert snap.saved_to_date is None and snap.bill_status[0] == "none"
+
+    files = {"file": (f"EB2610{FAKE_CONSUMER}.pdf", fake_bill_pdf(), "application/pdf")}
+    fields = client.post(f"/api/plants/{pid}/bills/parse", headers=auth, files=files).json()["fields"]
+    assert client.post(f"/api/plants/{pid}/bills", headers=auth, json=fields).status_code == 201
+    db.expire_all()
+
+    from app.services.bills import bills_overview
+
+    to_date = bills_overview(db, p)["summary"]["to_date"]
+    noon = datetime.now(IST).replace(hour=12, minute=0)
+    snap = kindle_render.collect(db, p, noon)
+    assert snap.saved_to_date == to_date["total"] and snap.saved_measured == to_date["measured"]
+    assert snap.bill_status[0] in ("ok", "due") and "bill" in snap.bill_status[1]
+
+    texts.clear()
+    kindle_render.draw(snap, refresh="12:15")
+    money = kindle_render.fmt_money(to_date["total"], "INR")
+    assert "SAVED SO FAR" in texts and money in texts and "SAVED (ESTIMATE)" not in texts
+    assert any("from bills" in t for t in texts)
+
+    # calm screen: saved so far in the month line, and the bill status line
+    snap.night = True
+    texts.clear()
+    kindle_render.draw(snap, refresh="06:00")
+    assert any(t.startswith("This month") and f"saved so far {money}" in t for t in texts)
+    kind, text = snap.bill_status
+    expected = f"✓ {text}" if kind == "ok" else f"Reminder: {text}"
+    assert expected in texts
