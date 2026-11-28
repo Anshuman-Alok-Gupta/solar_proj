@@ -46,12 +46,15 @@ External: GoodWe SEMS+ (unofficial web API) · Open-Meteo (forecast, ERA5 archiv
 | AI analyst | Provider-agnostic (`openai_compatible` default, Anthropic optional). Tools are backend functions scoped to the plant; `context` mode works for models without function calling | The owner will use a free LLM API; grounding must not depend on the provider. |
 | Auth | Single bootstrap admin from env, JWT bearer, plant-level ownership checks | Household deployment; still real access control and multi-plant ready. |
 | Scheduling | APScheduler inside the API process | No extra infrastructure; SEMS interval floor 300 s. |
+| Kindle e-ink dashboard | Server renders one 8-bit grayscale PNG with Pillow (`services/kindle_render.py`, bundled DejaVu Sans); the Kindle only `curl`s and shows it with FBInk; read-only per-plant device token in a header, SHA-256 stored (`kindle_devices`); 5-min in-memory PNG cache | The Kindle has BusyBox 1.17 and curl 7.33 only, so all layout and data logic stays in tested Python; the cache keeps Render free (512 MB) load negligible. |
 | Packaging | uv (Python 3.12), npm, Docker Compose (db + backend + frontend), GitHub Actions CI | Simple, reproducible. Docker not available on the dev machine, so compose is written but untested there. |
 
 ## Data model (17 tables)
 
 users, plants, inverters, energy_readings, daily_energy, weather_hourly, weather_daily, sync_logs,
-import_jobs, model_versions, model_metrics, forecasts, anomalies, reports, conversations, messages, alembic_version.
+import_jobs, model_versions, model_metrics, forecasts, anomalies, reports, conversations, messages, alembic_version;
+later migrations add model_artifacts (0002), plant_members + invitations (0003), utility_bills (0005) and
+kindle_devices (0006).
 See `backend/app/db/models.py` for columns and constraints; migrations in `backend/alembic/versions`.
 
 ## Request flow examples

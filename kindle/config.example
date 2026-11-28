@@ -1,0 +1,15 @@
+# Solar Dashboard config for the Kindle.
+# Copy to the Kindle as  solar\config  (USB drive), i.e. /mnt/us/solar/config on the device.
+# One NAME=value per line, no spaces around "=", no quotes needed. Never commit the real file.
+
+BACKEND_URL=https://solar-backend-9mkn.onrender.com
+DEVICE_TOKEN=kd_paste-the-token-from-the-api-here
+
+# Optional (defaults shown)
+#WIDTH=1072
+#HEIGHT=1448
+#ROTATE=0
+# 1 = stop the Kindle UI while the dashboard runs (clean screen, less battery); 0 = draw over it
+#STOP_UI=1
+# a full (flashing) refresh every Nth update clears e-ink ghosting
+#FULL_REFRESH_EVERY=6

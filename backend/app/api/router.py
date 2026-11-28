@@ -8,6 +8,7 @@ from app.api.routes import (
     auth,
     bills,
     ingestion,
+    kindle,
     ml,
     plants,
     reports,
@@ -30,3 +31,4 @@ api_router.include_router(reports.router)
 api_router.include_router(ai.router)
 api_router.include_router(sharing.router)
 api_router.include_router(bills.router)
+api_router.include_router(kindle.router)
