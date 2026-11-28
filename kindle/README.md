@@ -11,7 +11,7 @@ this month and the next update time.
 | ![day](../docs/screenshots/kindle-dashboard.png) | ![night](../docs/screenshots/kindle-dashboard-night.png) |
 
 (Samples rendered from a local copy of the data with the clock pinned to 12 Nov 2026, see
-`backend/scripts/render_kindle_sample.py`; the night sample shows the "STALE" warning because that
+`backend/scripts/render_kindle_sample.py`; the night sample says "No live data since 12:30" because that
 copy has no readings after 12:30. After sunset a normal sleeping inverter shows "Inverter asleep since
 HH:MM" instead.)
 
@@ -23,10 +23,17 @@ HH:MM" instead.)
 * Authentication: a **device token** in the `X-Device-Token` header. It is read-only and opens
   nothing but the dashboard image of one plant. Only its SHA-256 is stored on the server; it can be
   revoked at any time.
-* Schedule (IST, independent of the Kindle's own time zone): every 30 min from 06:00 to 19:30, once
+* Schedule (IST, independent of the Kindle's own time zone): every 15 min from 06:00 to 19:30, once
   at 21:00, then nothing until 06:00. Each request retries 4 times with backoff (20/40/80/160 s) and
   a 120 s timeout, because Render's free tier needs about a minute to wake up.
 * Every 6th update is a full flashing refresh to clear ghosting.
+* **No error screens.** When something is wrong the calm screen is shown instead (generated
+  today + total generated, forecast, this month):
+  * the inverter or SEMS stops reporting in daylight: the server draws it, with "No live data
+    since HH:MM" in the header;
+  * the Kindle cannot reach the server (Wi-Fi down, Render down): after every good update it also
+    saves an offline copy (`solar/offline.png`, marked "Not connected · showing the last data" and
+    "Data from HH:MM"), and shows that copy when an update fails, until a later update works.
 * While it runs, the Kindle UI is stopped (clean screen, less battery) and the screensaver is
   disabled. It is meant as a dedicated wall display: **touches are ignored** (so placing or brushing
   the Kindle never closes it). It is stopped from the laptop instead, see [Stop it](#stop-it).
@@ -86,7 +93,7 @@ Touches are ignored, and the Kindle asks the server for nothing beyond its norma
   ```
 
   It signs in, revokes the Kindle's device token and tells you when the Kindle will notice: at its
-  next scheduled refresh (within 30 min during the day; after 21:00 not before 06:00) the server
+  next scheduled refresh (within 15 min during the day; after 21:00 not before 06:00) the server
   answers `403`, and the Kindle leaves the dashboard by itself. The screensaver comes back and the
   normal Kindle screen returns after a loading screen of ~30-60 s.
 * **Right now, at the Kindle:** hold the power button ~40 s to restart it. The dashboard is never
@@ -106,8 +113,8 @@ The log is `solar\log.txt` on the USB drive (`/mnt/us/solar/log.txt`, rotated at
 |---|---|
 | Nothing happens when tapping "Solar Dashboard" | Check `log.txt`. "missing or incomplete config": create `solar\config` (step 3). |
 | "Solar: device token rejected" at the bottom | The token in the config is wrong (`401`): run `new_token.ps1`. A *revoked* token (`403`) does not show this: the Kindle leaves the dashboard instead. |
-| "Solar: no update, next try HH:MM" | No Wi-Fi or the backend did not answer within 4 tries. The old image stays up; the header's "Updated HH:MM" shows its age. |
-| "STALE: last reading ... ago" on the dashboard | The backend has no fresh inverter reading (SEMS polling stopped or Render asleep). Not a Kindle problem. |
+| "Not connected · showing the last data" | No Wi-Fi or the backend did not answer within 4 tries: this is the offline copy, "Data from HH:MM" shows its age. It is replaced by the live screen at the first update that works. |
+| "No live data since HH:MM" | The backend has no fresh inverter reading in daylight (inverter off, SEMS polling stopped). Not a Kindle problem. |
 | The UI does not stop / the clock bar draws over the dashboard | The UI job name differs on this firmware. Run `initctl list` (SSH/KUAL) and adapt `ui_stop` in `solar_dashboard.sh`, or set `STOP_UI=0`. |
 | `sh: ...\r: not found` in the log | A script has Windows line endings. Re-copy from a fresh checkout. |
 | Ghosting | Lower `FULL_REFRESH_EVERY` (e.g. 3). |

@@ -395,7 +395,8 @@ def test_next_refresh_schedule_and_sun_times():
     expected = {
         (0, 10): "06:00",
         (5, 59): "06:00",
-        (6, 0): "06:30",
+        (6, 0): "06:15",
+        (13, 44): "13:45",
         (13, 45): "14:00",
         (19, 29): "19:30",
         (19, 30): "21:00",
@@ -498,3 +499,51 @@ def test_header_status_never_overlaps_the_date():
             if y == 156 and anchor == "ls":
                 pad = size * 0.35 * 2 if s.startswith("STALE") else 0
                 assert x + c.width(s, size, bold) + pad < date_left, (s, size)
+
+
+def test_no_live_data_in_daylight_shows_the_calm_screen(db, plant, texts):
+    """Inverter or SEMS not reporting during the day: today so far + total, no alarm styling."""
+    from app.db.models import DataSource, EnergyReading
+
+    pid = plant["id"]
+    seed_days(db, pid, n=10)
+    _seed_today(db, pid, reading_age_min=3)
+    db.query(EnergyReading).delete()
+    db.add(
+        EnergyReading(
+            plant_id=pid, ts=datetime.now(UTC) - timedelta(hours=2), power_w=0.0, source=DataSource.SEMS_API
+        )
+    )
+    db.commit()
+    one_pm = datetime.now(IST).replace(hour=13, minute=0)
+    snap = kindle_render.collect(db, _plant_row(db, pid), one_pm)
+    assert snap.stale and not snap.night and kindle_render.calm(snap)
+    texts.clear()
+    kindle_render.draw(snap, battery=90, refresh="13:15")
+    assert "GENERATED TODAY SO FAR" in texts and "TOTAL GENERATED" in texts and "12.3" in texts
+    assert any(t.startswith("No live data since") for t in texts)
+    assert not any("STALE" in t for t in texts)
+    # the next update is only 15 min away: no big "Next update" line, no chart
+    assert not any(t.startswith("Next update") for t in texts) and "No power readings today yet" not in texts
+    assert "Kindle battery 90%" in texts
+
+
+def test_offline_copy_for_when_the_kindle_cannot_connect(client, auth, plant, db, texts):
+    seed_days(db, plant["id"], n=10)
+    _seed_today(db, plant["id"], reading_age_min=3)
+    token = _device(client, auth, plant["id"])["token"]
+
+    texts.clear()
+    live = _png(client, token, headers={"X-Battery": "80"})
+    assert live.status_code == 200 and "Kindle battery 80%" in texts
+
+    texts.clear()
+    off = _png(client, token, layout="offline", headers={"X-Battery": "80"})
+    assert off.status_code == 200 and off.headers["x-cache"] == "miss" and off.content != live.content
+    assert "Not connected · showing the last data" in texts
+    assert any(t.startswith("Data from ") for t in texts) and "TOTAL GENERATED" in texts
+    # battery and next update would be out of date by the time the copy is shown
+    assert not any(t.startswith(("Kindle battery", "Next update", "Next refresh", "Updated")) for t in texts)
+    assert Image.open(io.BytesIO(off.content)).size == (1072, 1448)
+
+    assert _png(client, token, layout="night").status_code == 422

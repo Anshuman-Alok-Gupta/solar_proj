@@ -3,7 +3,7 @@
 # Author: solar_proj
 # DontUseFBInk
 #
-# Shows the solar dashboard image full-screen and refreshes it (IST): every 30 min
+# Shows the solar dashboard image full-screen and refreshes it (IST): every 15 min
 # 06:00-19:30, once at 21:00, then nothing until 06:00. Tapping this starts a
 # background loop and returns at once. Touches are ignored (dedicated display): to stop it,
 # revoke the device token from the laptop (exits at the next refresh) or hold the power button ~40 s.
@@ -17,6 +17,7 @@ LOG=$SOLAR_DIR/log.txt
 PIDFILE=$SOLAR_DIR/pids
 IMG=$SOLAR_DIR/dashboard.png
 TMP=$SOLAR_DIR/dashboard.tmp
+OFFLINE=$SOLAR_DIR/offline.png
 SELF=$0
 [ -f "$SELF" ] || SELF=/mnt/us/documents/solar_dashboard.sh
 HERE=$(dirname "$SELF")
@@ -57,7 +58,7 @@ next_slot() {  # $1 = seconds since IST midnight -> next refresh in the same uni
     if [ $m -lt 360 ]; then
         s=360
     elif [ $m -lt 1170 ]; then
-        s=$(((m / 30 + 1) * 30))
+        s=$(((m / 15 + 1) * 15))
     elif [ $m -lt 1260 ]; then
         s=1260
     else
@@ -126,7 +127,7 @@ watch_touch() {  # the first touch or button press runs stop_dashboard.sh
 }
 
 fetch() {  # $1 = next refresh HH:MM. 0 = ok, 2 = token invalid (401), 3 = token revoked (403), 1 = failed
-    delay=20
+    delay=${RETRY_DELAY:-20}
     n=1
     while [ $n -le 4 ]; do  # Render free sleeps when idle: the first request can take ~1 min
         code=$(curl -sS -m 120 -o "$TMP" -w '%{http_code}' \
@@ -146,11 +147,22 @@ fetch() {  # $1 = next refresh HH:MM. 0 = ok, 2 = token invalid (401), 3 = token
     return 1
 }
 
-show() {  # $1 = 1 for a full flashing refresh (clears e-ink ghosting)
-    if [ "$1" = 1 ]; then
-        "$FBINK" -q -f -g file="$IMG" > /dev/null 2>&1
+fetch_offline_copy() {  # spare calm screen marked "Not connected", shown when a later update fails
+    code=$(curl -sS -m 90 -o "$OFFLINE.tmp" -w '%{http_code}' -H "X-Device-Token: $DEVICE_TOKEN" \
+        "$BACKEND_URL/api/kindle/dashboard.png?w=$WIDTH&h=$HEIGHT&rotate=$ROTATE&layout=offline" 2>> "$LOG")
+    if [ "$code" = "200" ] && [ -s "$OFFLINE.tmp" ]; then
+        mv -f "$OFFLINE.tmp" "$OFFLINE"
     else
-        "$FBINK" -q -g file="$IMG" > /dev/null 2>&1
+        rm -f "$OFFLINE.tmp"
+        log "offline copy not refreshed (HTTP $code)"
+    fi
+}
+
+show() {  # $1 = 1 for a full flashing refresh (clears e-ink ghosting), $2 = image (default: dashboard)
+    if [ "$1" = 1 ]; then
+        "$FBINK" -q -f -g file="${2:-$IMG}" > /dev/null 2>&1
+    else
+        "$FBINK" -q -g file="${2:-$IMG}" > /dev/null 2>&1
     fi
 }
 
@@ -165,6 +177,7 @@ main_loop() {
     fi
     count=0
     armed=0
+    offline_shown=0
     while :; do
         load_config || log "config incomplete"
         now=$(date +%s)
@@ -176,8 +189,15 @@ main_loop() {
         rc=$?
         if [ $rc = 0 ]; then
             count=$((count + 1))
-            if [ $count = 1 ] || [ $((count % FULL_REFRESH_EVERY)) = 0 ]; then show 1; else show 0; fi
+            # full flash on the first image, every Nth one, and when coming back from the offline copy
+            if [ $count = 1 ] || [ $offline_shown = 1 ] || [ $((count % FULL_REFRESH_EVERY)) = 0 ]; then
+                show 1
+            else
+                show 0
+            fi
+            offline_shown=0
             log "updated (#$count), next $nxt IST"
+            fetch_offline_copy
         elif [ $rc = 3 ]; then
             # Revoked from the laptop: the remote "off switch". Leave the dashboard for good.
             log "device token revoked: stopping the dashboard"
@@ -187,8 +207,13 @@ main_loop() {
             say "Solar: device token rejected - see README"
             log "device token rejected; fix DEVICE_TOKEN in $CONFIG"
         else
-            say "Solar: no update, next try $nxt"
-            log "update failed, next try $nxt IST"
+            # No Wi-Fi or no server: show the calm offline copy (today's kWh + total, marked
+            # "Not connected") instead of an error. Without one yet, the current image stays up.
+            if [ -s "$OFFLINE" ] && [ $offline_shown = 0 ]; then
+                show 1 "$OFFLINE"
+                offline_shown=1
+            fi
+            log "update failed, showing the offline copy; next try $nxt IST"
         fi
         if [ $armed = 0 ] && [ "$STOP_UI" = 1 ] && [ "$TOUCH_TO_EXIT" = 1 ]; then
             watch_touch

@@ -1,7 +1,7 @@
 # Remote "off switch" for the Kindle dashboard, run on the laptop:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File kindle\remote_stop.ps1
 # Revokes the plant's active Kindle device token(s). The Kindle sends nothing extra: at its next
-# scheduled refresh (every 30 min 06:00-19:30 IST, 21:00, then 06:00) the server answers 403 and the
+# scheduled refresh (every 15 min 06:00-19:30 IST, 21:00, then 06:00) the server answers 403 and the
 # Kindle leaves the dashboard and returns to its normal screen. To start it again later, run
 # new_token.ps1 with the Kindle connected by USB, then tap "Solar Dashboard".
 # The password is used for this one login only and is not saved.
@@ -28,6 +28,6 @@ foreach ($d in $active) {
 # When will the Kindle notice? Its next scheduled refresh, in IST.
 $ist = [DateTime]::UtcNow.AddHours(5.5)
 $m = $ist.Hour * 60 + $ist.Minute
-if ($m -lt 360) { $n = 360 } elseif ($m -lt 1170) { $n = ([math]::Floor($m / 30) + 1) * 30 } elseif ($m -lt 1260) { $n = 1260 } else { $n = 360 }
+if ($m -lt 360) { $n = 360 } elseif ($m -lt 1170) { $n = ([math]::Floor($m / 15) + 1) * 15 } elseif ($m -lt 1260) { $n = 1260 } else { $n = 360 }
 Write-Host ("The Kindle will leave the dashboard at its next refresh, {0:D2}:{1:D2} IST." -f [math]::Floor($n / 60), ($n % 60))
 Write-Host "For an immediate stop, hold the Kindle's power button for about 40 seconds."

@@ -37,13 +37,15 @@ BASE_W, BASE_H = 1072, 1448
 # A reading older than this is not "now" (SEMS is polled every 15 min, so 45 min = 3 missed polls).
 STALE_AFTER_MIN = 45
 # Refresh schedule of kindle/solar_dashboard.sh, used for "Next refresh" when the device does not
-# send X-Next-Refresh: every 30 min from 06:00 to 19:30, once at 21:00, then 06:00 next morning.
+# send X-Next-Refresh: every 15 min from 06:00 to 19:30, once at 21:00, then 06:00 next morning.
 SCHEDULE_FIRST_MIN, SCHEDULE_LAST_MIN, SCHEDULE_EVENING_MIN, SCHEDULE_STEP_MIN = (
     6 * 60,
     19 * 60 + 30,
     21 * 60,
-    30,
+    15,
 )
+# The calm screen shows a big "Next update HH:MM" only when it is far away (evening and night)
+FAR_REFRESH_MIN = 30
 
 # e-ink palette (multiples of 17 = exact 16-level greys)
 BLACK, DARK, MID, LIGHT, FAINT, WHITE = 0, 68, 136, 187, 221, 255
@@ -59,6 +61,7 @@ class Snapshot:
     has_data: bool = False
     night: bool = False
     predawn: bool = False  # night mode before sunrise: show yesterday + today's forecast
+    offline: bool = False  # spare copy the Kindle shows when it cannot reach the server
     sunrise: datetime | None = None
     sunset: datetime | None = None
     currency: str = "INR"
@@ -142,6 +145,26 @@ def inverter_asleep(
     if now < sunrise + timedelta(minutes=90):
         return last >= prev_sunset - grace
     return False
+
+
+def _when(t: datetime, now: datetime) -> str:
+    if t.date() == now.date():
+        return f"{t:%H:%M}"
+    if t.date() == now.date() - timedelta(days=1):
+        return f"yesterday {t:%H:%M}"
+    return f"{t.day} {t:%b} {t:%H:%M}"
+
+
+def _refresh_is_far(now_local: datetime, refresh: str) -> bool:
+    h, m = (int(x) for x in refresh.split(":"))
+    gap = (h * 60 + m) - (now_local.hour * 60 + now_local.minute)
+    return gap % 1440 > FAR_REFRESH_MIN
+
+
+def calm(snap: Snapshot) -> bool:
+    """The calm screen (generated today + total generated): at night, when there is no live data
+    in daylight (inverter or SEMS not reporting), and on the Kindle's offline copy."""
+    return snap.night or snap.stale or snap.offline
 
 
 def next_refresh(now_local: datetime) -> str:
@@ -349,7 +372,7 @@ R = BASE_W - M
 
 
 def _header(c: Canvas, snap: Snapshot) -> float:
-    upd = f"Updated {snap.now_local:%H:%M %Z}"
+    upd = f"{'Data from' if snap.offline else 'Updated'} {snap.now_local:%H:%M %Z}"
     c.text(R, 92, upd, 40, anchor="rs")
     name_w = R - M - c.width(upd, 40) - 32
     c.text(M, 92, snap.plant_name, c.fit(snap.plant_name, 56, True, name_w), True)
@@ -360,14 +383,16 @@ def _header(c: Canvas, snap: Snapshot) -> float:
     def status(text: str, bold: bool = False):
         c.text(M, 156, text, c.fit(text, 36, bold, avail), bold)
 
-    if snap.reading_age_min is None:
+    # Problems are said in plain words (no alarm styling); the calm screen is shown instead.
+    if snap.offline:
+        status("Not connected · showing the last data", True)
+    elif snap.reading_age_min is None:
         if snap.has_data:
             status("No live readings", True)
     elif snap.asleep and snap.last_reading_at is not None:
         status(f"Inverter asleep since {snap.last_reading_at:%H:%M}")
-    elif snap.stale:
-        text = f"STALE: last reading {fmt_age(snap.reading_age_min)} ago"
-        c.pill(M, 156, text, c.fit(text, 34, True, avail / 1.25))
+    elif snap.stale and snap.last_reading_at is not None:
+        status(f"No live data since {_when(snap.last_reading_at, snap.now_local)}", True)
     else:
         status(f"Live · reading {fmt_age(snap.reading_age_min)} ago")
     c.hline(190, width=5)
@@ -379,15 +404,20 @@ def _date_label(t: datetime) -> str:
 
 
 def _footer(c: Canvas, snap: Snapshot, battery: int | None, refresh: str):
-    """Battery (when the Kindle sends X-Battery) and the next refresh (big in the night screen instead)."""
+    """Battery (when the Kindle sends X-Battery) and the next refresh (big in the calm screen instead).
+
+    The offline copy has neither: it is shown later, when both would be out of date.
+    """
     y = 1428
     c.hline(1382, width=3)
+    if snap.offline:
+        return
     if battery is not None:
         if battery <= 15:
             c.pill(M, y, f"Kindle battery {battery}% – charge", 32)
         else:
             c.text(M, y, f"Kindle battery {battery}%", 32)
-    if not (snap.has_data and snap.night):
+    if not (snap.has_data and calm(snap)):
         c.text(R, y, f"Next refresh {refresh}", 32, True, anchor="rs")
 
 
@@ -543,20 +573,20 @@ def _draw_day(c: Canvas, snap: Snapshot):
 
 
 def _draw_night(c: Canvas, snap: Snapshot, refresh: str):
-    """After sunset (or before sunrise): a calm screen, no chart.
-
-    Two big rows (the day's generation, total generated so far), then what comes next.
+    """The calm screen, no chart (see ``calm``): two big rows, the day's generation and the total
+    generated so far, then the forecast and what comes next.
     """
     _header(c, snap)
     if snap.predawn:
         label, value, partial, fc_label = "GENERATED YESTERDAY", snap.yesterday_kwh, False, "Today's forecast"
     else:
-        label, value, partial = "GENERATED TODAY", snap.today_kwh, snap.today_is_partial
+        value, partial = snap.today_kwh, snap.today_is_partial
+        label = "GENERATED TODAY" if snap.night else "GENERATED TODAY SO FAR"
         fc_label = "Tomorrow's forecast"
     c.text(M, 270, label, 44, True)
     missing = "No data for yesterday" if snap.predawn else "No data for today"
     _value_unit(c, M - 10, 470, fmt_kwh(value) if value is not None else "—", 210, "kWh", 80, missing=missing)
-    if partial and snap.stale:
+    if partial and snap.stale and snap.night:
         c.text(R, 270, "final value not synced yet", 34, anchor="rs")
 
     c.hline(530, width=3)
@@ -585,7 +615,8 @@ def _draw_night(c: Canvas, snap: Snapshot, refresh: str):
         more = f"{snap.open_alerts} alerts" if snap.open_alerts > 1 else "Alert"
         c.text(M, 1150, c.ellipsize(f"{more}: {snap.alerts[0]}", 36, False, R - M), 36)
 
-    c.text(BASE_W / 2, 1300, f"Next update {refresh}", 56, True, anchor="ms")
+    if not snap.offline and _refresh_is_far(snap.now_local, refresh):
+        c.text(BASE_W / 2, 1300, f"Next update {refresh}", 56, True, anchor="ms")
 
 
 def _draw_empty(c: Canvas, snap: Snapshot):
@@ -607,7 +638,7 @@ def draw(
     refresh = refresh or next_refresh(snap.now_local)
     if not snap.has_data:
         _draw_empty(c, snap)
-    elif snap.night:
+    elif calm(snap):
         _draw_night(c, snap, refresh)
     else:
         _draw_day(c, snap)
@@ -636,8 +667,12 @@ def render_dashboard(
     battery: int | None = None,
     refresh: str | None = None,
     now: datetime | None = None,
+    layout: str = "auto",
 ) -> bytes:
+    """``layout="offline"``: the calm screen marked as an offline copy, which the Kindle keeps and
+    shows when it cannot reach the server."""
     snap = collect(db, plant, now)
+    snap.offline = layout == "offline"
     return to_png(draw(snap, width, height, battery=battery, refresh=refresh), rotate)
 
 
