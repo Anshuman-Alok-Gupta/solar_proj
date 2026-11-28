@@ -10,10 +10,16 @@ SOLAR_DIR=${SOLAR_DIR:-/mnt/us/solar}
 PIDFILE=$SOLAR_DIR/pids
 LOG=$SOLAR_DIR/log.txt
 
+ours() {  # the dashboard loop or its touch watcher; after a reboot old numbers may be reused
+    tr '\000' ' ' < "/proc/$1/cmdline" 2> /dev/null | grep -q -e solar_dashboard -e /dev/input
+}
+
 if [ -f "$PIDFILE" ]; then
-    for p in $(cat "$PIDFILE"); do kill "$p" 2> /dev/null; done
+    mine=""
+    for p in $(cat "$PIDFILE"); do ours "$p" && mine="$mine $p"; done
+    for p in $mine; do kill "$p" 2> /dev/null; done
     sleep 1
-    for p in $(cat "$PIDFILE"); do kill -9 "$p" 2> /dev/null; done
+    for p in $mine; do kill -9 "$p" 2> /dev/null; done
     rm -f "$PIDFILE"
 fi
 rm -f "$SOLAR_DIR/dashboard.tmp"

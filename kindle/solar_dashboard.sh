@@ -48,7 +48,12 @@ load_config() {
 }
 
 running() {
-    [ -f "$PIDFILE" ] && kill -0 "$(head -n 1 "$PIDFILE")" 2> /dev/null
+    # The pid file survives a crash or a dead battery, and after a reboot another process may
+    # have the same number: only a live process that is this script counts as "running".
+    [ -f "$PIDFILE" ] || return 1
+    p=$(head -n 1 "$PIDFILE")
+    [ -n "$p" ] && kill -0 "$p" 2> /dev/null &&
+        tr '\000' ' ' < "/proc/$p/cmdline" 2> /dev/null | grep -q solar_dashboard
 }
 
 # --- schedule (IST = UTC+5:30, independent of the Kindle's time zone setting) ---
