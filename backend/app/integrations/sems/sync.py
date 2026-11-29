@@ -31,7 +31,7 @@ from app.integrations.sems.adapter import (
     parse_station_local_time,
     statistics_to_daily_rows,
 )
-from app.integrations.sems.client import SemsClient, SemsError
+from app.integrations.sems.client import SemsApiError, SemsClient, SemsError
 from app.services.energy_store import upsert_daily_energy, upsert_energy_readings
 
 log = logging.getLogger(__name__)
@@ -198,8 +198,26 @@ def sync_power_curves(
     return totals
 
 
+def _station_counters(station: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    """The station's lifetime / today kWh in the shape of a telecounting response."""
+    factors = [
+        {"code": code, "data": (station or {}).get(key)}
+        for code, key in (("proPvStatsTotal", "productionTotal"), ("proPvStatsToday", "productionToday"))
+    ]
+    factors = [f for f in factors if isinstance(f["data"], (int, float))]
+    return [{"factors": factors}] if factors else None
+
+
 def take_snapshot(
-    db: Session, client: SemsClient, plant: Plant, station_id: str, devices: list[dict[str, Any]], log_id: int
+    db: Session,
+    client: SemsClient,
+    plant: Plant,
+    station_id: str,
+    devices: list[dict[str, Any]],
+    log_id: int,
+    *,
+    station: dict[str, Any] | None = None,
+    notes: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     flow = client.station_flow(station_id)
     inverters = ensure_inverters(db, plant, devices)
@@ -210,7 +228,14 @@ def take_snapshot(
             continue
         dtype = d.get("deviceType", "INVERTER")
         telemetry = client.device_telemetry(station_id, sn, dtype)
-        counters = client.device_telecounting(station_id, sn, dtype)
+        try:
+            counters = client.device_telecounting(station_id, sn, dtype)
+        except SemsApiError as exc:
+            # SEMS answers A0400 for telecounting since Nov 2026 (telemetry still works). Keep the
+            # live reading; for a single inverter the station totals are the inverter's counters.
+            counters = _station_counters(station) if len(devices) == 1 else None
+            if notes is not None:
+                notes.append(f"{exc}; " + ("used station totals" if counters else "no energy counters"))
         inv = inverters[sn]
         prev = db.scalar(
             select(EnergyReading.cumulative_energy_kwh)
@@ -312,7 +337,13 @@ def run_sems_sync(
             log_row.records_fetched += curves["readings"]
 
         if mode in ("incremental", "snapshot"):
-            readings = take_snapshot(db, client, plant, station_id, devices, log_row.id)
+            notes: list[str] = []
+            readings = take_snapshot(
+                db, client, plant, station_id, devices, log_row.id, station=station, notes=notes
+            )
+            if notes:
+                details["snapshot_note"] = "; ".join(notes)
+                log.info("SEMS snapshot for plant %s: %s", plant.id, details["snapshot_note"])
             details["snapshot"] = [
                 {
                     "inverter_id": r["inverter_id"],
