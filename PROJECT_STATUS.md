@@ -1,13 +1,13 @@
 # PROJECT_STATUS
 
-Last updated: 2026-11-28 (see git log for later changes)
+Last updated: 2026-11-30 (see git log for later changes)
 
 ## Completed
 
 - [x] Greenfield monorepo: `backend/` (FastAPI, Python 3.12 via uv), `frontend/` (Next.js 16, TS, Tailwind 4, shadcn/ui, Recharts), local PostgreSQL 18 cluster, Alembic migration `0001`.
 - [x] Verified the real installation: GoodWe GW6000-SDT-20, SEMS+ account, one station, daily history since 2026-09-12 (details in `docs/experiments.md`; identifiers only in `.env` / DB).
 - [x] SEMS integration (`backend/app/integrations/sems`): web + legacy login, station/device discovery, daily statistics (full + incremental), live telemetry snapshot, rate-limit cool-down, sync logs, status endpoint, scheduled polling (opt-in).
-- [x] Weather integration (Open-Meteo): ERA5 history, recent-day bridge, 7-day forecast with issue history, hourly + daily tables, scheduled hourly sync.
+- [x] Weather integration (Open-Meteo): ERA5 history, recent-day bridge, 7-day forecast with issue history, hourly + daily tables, scheduled sync every 3 h in daylight + 20:45 IST.
 - [x] CSV/XLSX/XLS ingestion with header detection, SEMS wide-report unpivot, column-role suggestions, unit normalisation, timezone handling, quality report, preview, idempotent commit, import history.
 - [x] Unified storage with source precedence (API > import > synthetic) and provenance on every row.
 - [x] Analytics API: summary, daily/weekly/monthly, distribution, weather correlation, period comparison, intraday, savings (range when unmetered), monthly savings.
@@ -21,8 +21,8 @@ Last updated: 2026-11-28 (see git log for later changes)
 
 - [x] Live LLM: Google Gemini via its OpenAI-compatible endpoint (`gemini-3.5-flash` + fallbacks); native tool calling verified end to end on the deployed stack (thought signatures echoed back).
 - [x] Deployed (2026-11-12): Vercel frontend, Render backend (Blueprint), Neon Postgres with the real data; model artifacts persisted in Postgres. See `HANDOFF.md` §8.
-- [x] Keep-awake: cron-job.org pings `/api/health` every 10 min (first external ping verified in Render logs 2026-11-12 11:40 IST, 200 OK).
-- [x] Scheduled SEMS polling enabled on Render (`SEMS_SYNC_ENABLED=true`, every 900 s; first run ~90 s after each start) to build live readings and score live forecasts.
+- [x] Keep-awake: cron-job.org pings `/api/health` every 10 min (first external ping verified in Render logs 2026-11-12 11:40 IST, 200 OK). `/api/health` does not touch the database (`/api/health/db` does).
+- [x] Scheduled SEMS polling enabled on Render (`SEMS_SYNC_ENABLED=true`): every 15 min 06:00–19:30 IST + 20:45 (cron, `SYNC_*` settings), to build live readings and score live forecasts; after a restart only if a scheduled run was missed.
 - [x] Reports page (`/reports`): live preview, save, PDF export (fpdf2, `GET /reports/{id}/pdf`) and CSV export.
 - [x] Sharing: one-time invite links (viewer / editor roles, 7-day expiry, token stored as SHA-256), member management in Settings, `/invite/<token>` sign-up page; viewers are read-only server-side (AI analyst still allowed). Change-password in Settings. Migration `0003`.
 - [x] Slab tariffs under net metering (MSEB/MSEDCL): `tariff_slabs` + `monthly_consumption_kwh` (migration `0004`, `app/services/tariff.py`). Generation cancels the top slabs of the household's monthly use; surplus is valued at the year-end settlement rate (₹2.82 for FY 2026–27). Savings card on Overview, slab editor in Settings.
@@ -30,9 +30,11 @@ Last updated: 2026-11-28 (see git log for later changes)
 - [x] Intraday history from SEMS power curves (no manual report downloads).
 - [x] Nightly ML upkeep (21:00 IST, `app/ml/nightly.py`): retrain all 7 models when the data changed, keep the active algorithm unless another is >5 % better on validation, issue 3-day forecasts, run anomaly detection, prune model files older than the last 2 runs (metrics kept). Logged as `sync_logs` source `ml`; `POST /ml/nightly-run`, `GET /ml/nightly-status`.
 - [x] Electricity bills (`/bills`, migration `0005`): upload an MSEDCL e-bill PDF, read locally with `pypdf` (no AI; `app/integrations/msedcl/bill_pdf.py`), review/correct, save; or enter by hand. Only an allow-list of numbers is extracted (units, solar bank, charges, tariff table, dates); name, address, consumer/meter/bill numbers and payment history are never read, the PDF is not stored, the browser uploads it as `bill.pdf` (real filenames contain the consumer number), and bills are not exposed to the AI analyst. Per bill (`app/services/bills.py`): consumption = import + generation − export, the bill without solar from the bill's own tariff (energy + FAC per slab with limits scaled by the bill period, wheeling, duty on those, same fixed charge), savings = that − the bill's current charges, solar-bank additions valued at the settlement rate. First bill (Oct 2026, 25 days): ₹4,992 without solar vs ₹445 charged.
-- [x] Kindle e-ink dashboard (branch `kindle-dashboard`, migration `0006`): `GET /api/kindle/dashboard.png` renders an 8-bit grayscale PNG (default 1072x1448, `w`/`h`/`rotate`) with Pillow + bundled DejaVu Sans (`app/services/kindle_render.py`) from the existing analytics/forecast/savings/anomaly data; day screen (today kWh, now kW, 5-min curve, tomorrow's forecast + range, month kWh, savings so far from the uploaded bills (tariff estimate without bills), battery; no alerts; calm screen shows a bill-uploaded tick or an upload reminder) and a night screen after sunset (generated today + total generated since the first data day, tomorrow's forecast); the inverter going offline after dark shows as "asleep", not stale; no live data in daylight (>45 min) or no connection (Kindle-side offline copy, `layout=offline`) show the calm screen instead of an error; synthetic data and forecasts from synthetic-trained models never shown. Auth by read-only per-plant device token in `X-Device-Token` (SHA-256 stored; owner/editor create/list/revoke under `/api/plants/{id}/kindle/devices`). PNG cached 5 min in memory. Kindle side in `kindle/` (BusyBox scriptlets: background loop, IST schedule every 15 min, retries for Render cold starts, atomic writes, full refresh every 6th update; touches ignored, stopped from the laptop by revoking the token: `kindle/remote_stop.ps1`, restarted with `kindle/new_token.ps1`). Scripts verified under `dash` with stubs against a local backend; **not yet run on the Kindle**.
+- [x] Kindle e-ink dashboard (branch `kindle-dashboard`, migration `0006`): `GET /api/kindle/dashboard.png` renders an 8-bit grayscale PNG (default 1072x1448, `w`/`h`/`rotate`) with Pillow + bundled DejaVu Sans (`app/services/kindle_render.py`) from the existing analytics/forecast/savings/anomaly data; day screen (today kWh, now kW, 5-min curve, tomorrow's forecast + range, month kWh, savings so far from the uploaded bills (tariff estimate without bills), battery; no alerts; calm screen shows a bill-uploaded tick or an upload reminder) and a night screen after sunset (generated today + total generated since the first data day, tomorrow's forecast); the inverter going offline after dark shows as "asleep", not stale; no live data in daylight (>45 min) or no connection (Kindle-side offline copy, `layout=offline`) show the calm screen instead of an error; synthetic data and forecasts from synthetic-trained models never shown. Auth by read-only per-plant device token in `X-Device-Token` (SHA-256 stored; owner/editor create/list/revoke under `/api/plants/{id}/kindle/devices`). PNG cached 5 min in memory. Kindle side in `kindle/` (BusyBox scriptlets: background loop, IST schedule at :02/:32 06:02–19:32 + 21:02, retries for Render cold starts, atomic writes, full refresh every 6th update; touches ignored, stopped from the laptop by revoking the token: `kindle/remote_stop.ps1`, restarted with `kindle/new_token.ps1`). Scripts verified under `dash` with stubs against a local backend; **not yet run on the Kindle**.
 - [x] Frontend automated tests (Vitest + Testing Library: API client, formatters, components) in CI.
 - [x] Measured training memory: train all 7 models + SHAP + forecast + detect peaks at ~360 MB RSS, inside Render free's 512 MB (`MALLOC_ARENA_MAX=2` set to limit fragmentation).
+
+- [x] Neon compute usage (branch `neon-usage`, 2026-11-30): November used 99.6 of 100 CU-hours (database awake ~94 % of the time). `/api/health` no longer queries the database, syncs run only in daylight + 20:45 IST, NullPool closes connections after every request/job, the Kindle refreshes right after the syncs. Estimate ≈ 6.8 h awake/day ≈ 53 CU-hours/month; details in `HANDOFF.md` §8 "Neon usage".
 
 ## Incomplete / next priorities
 
@@ -43,6 +45,7 @@ Last updated: 2026-11-28 (see git log for later changes)
 5. Optional: e-mail delivery of invite links (currently copy/paste; no SMTP configured).
 6. Bills: add each new MSEDCL bill. Assumption to verify on the first bill with billed units: electricity duty applies to energy + FAC + wheeling but not the fixed charge (the per-bill "model check" compares this with the bill). The bill's generation meter read 456 units for 19 Sep–14 Oct while the inverter logged ~393 (−14 %, local DB); compare on the live data and future bills.
 7. Kindle dashboard: first on-device run done 2026-11-29 (UI stop, FBInk drawing and touch-to-exit worked); touch-to-exit then disabled by default for a wall display. The Kindle runs on mains power, so there is no battery-saving work. Optional: a Settings card for device tokens (API only for now).
+8. After the `neon-usage` deploy: check that Render's health check still passes, and in the Neon console (Monitoring / Usage) over 2–3 days that the database sleeps ~21:15–06:00 and December usage grows by about 1.7 CU-hours/day.
 
 ## Known issues / caveats
 
@@ -51,7 +54,7 @@ Last updated: 2026-11-28 (see git log for later changes)
 - "new" SEMS login mode fails with code 100004 for this account; the client falls back to web/legacy automatically.
 - Open-Meteo archive lags ~6 days; recent days use archived forecasts (labelled by `source`).
 - Docker Compose has never been run on the dev machine (Docker not installed) and is out of scope; the backend image is built on Render and CI runs tests on PostgreSQL.
-- Neon free: 0.5 GB storage / limited compute hours. Render free: 512 MB RAM (training measured at ~360 MB peak with the current ~60 days; re-check as history grows; fallback is training locally with `DATABASE_URL` pointed at Neon).
+- Neon free: 0.5 GB storage / 100 CU-hours a month (see `HANDOFF.md` §8 "Neon usage"). Render free: 512 MB RAM (training measured at ~360 MB peak with the current ~60 days; re-check as history grows; fallback is training locally with `DATABASE_URL` pointed at Neon).
 - The ESLint rule `@next/next/no-location-assign-relative-destination` warns on the 401 redirect in `frontend/src/lib/api.ts` (intentional hard redirect to clear state).
 
 ## How to run (local, no Docker)
@@ -72,9 +75,9 @@ npm install
 npm run dev   # http://localhost:3000  (login: ADMIN_EMAIL / ADMIN_PASSWORD from .env)
 ```
 
-## Test status (2026-11-28)
+## Test status (2026-11-30)
 
-- Backend: `ruff check` clean, `pytest` **81 passed** (Kindle device tokens/PNG/renderer/cache, energy store, ingestion, SEMS client mocked, ML, API, AI loop, provider compat, sharing/roles, PDF, slab tariff, nightly ML, bill reader on a synthetic bill + any real bills in `data/samples/private/bills/`).
+- Backend: `ruff check` clean, `pytest` **112 passed** (scheduler window/startup rule, health endpoints, Kindle device tokens/PNG/renderer/cache, energy store, ingestion, SEMS client mocked, ML, API, AI loop, provider compat, sharing/roles, PDF, slab tariff, nightly ML, bill reader on a synthetic bill + any real bills in `data/samples/private/bills/`).
 - Frontend: `tsc` clean, `eslint` 0 errors, `vitest` **22 passed**, `next build` success (12 routes).
 - Live smoke test against the running stack: all pages and their API calls return 200 with the real 61-day dataset.
 - Details and commands: `HANDOFF.md` §7 and §10.

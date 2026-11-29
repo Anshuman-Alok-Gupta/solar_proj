@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -36,14 +36,25 @@ class Settings(BaseSettings):
     sems_password: str | None = None
     sems_station_id: str | None = None
     sems_sync_enabled: bool = False
+    # Step between scheduled SEMS runs inside the daytime window (see sync_day_* below)
     sems_sync_interval_seconds: int = 900
 
     # Weather
     weather_sync_enabled: bool = True
-    weather_sync_interval_seconds: int = 3600
+    # Step between scheduled weather runs inside the daytime window
+    weather_sync_interval_seconds: int = 10800
     # Skip the forward-forecast request when the stored forecast is newer than this.
-    # Observed weather still syncs every run; a 7-day forecast doesn't need hourly refreshes.
-    weather_forecast_min_interval_seconds: int = 10800
+    # Observed weather still syncs every run; manual syncs in between reuse the stored forecast.
+    weather_forecast_min_interval_seconds: int = 7200
+
+    # When the scheduled SEMS + weather syncs run (HH:MM, 24 h, in sync_timezone). The database
+    # (Neon free, scale to zero after 5 idle minutes) is only woken by these runs, so they stay
+    # inside daylight: every step from sync_day_start to sync_day_end, plus one run at
+    # sync_evening_time ("" = none) so the day is complete before the nightly ML job.
+    sync_timezone: str = "Asia/Kolkata"
+    sync_day_start: str = "06:00"
+    sync_day_end: str = "19:30"
+    sync_evening_time: str = "20:45"
 
     # Nightly ML upkeep: retrain all models, issue forecasts, detect anomalies
     ml_nightly_enabled: bool = True
@@ -81,11 +92,31 @@ class Settings(BaseSettings):
                 return "postgresql+psycopg://" + v[len(prefix) :]
         return v
 
-    @field_validator("sems_sync_interval_seconds")
+    @field_validator("sems_sync_interval_seconds", "weather_sync_interval_seconds")
     @classmethod
     def _min_sync_interval(cls, v: int) -> int:
-        # Never hammer the unofficial SEMS API: enforce a floor.
+        # Never hammer the unofficial SEMS API (or wake the database) more often than every 5 min.
         return max(v, 300)
+
+    @field_validator("sync_day_start", "sync_day_end", "sync_evening_time")
+    @classmethod
+    def _hhmm(cls, v: str, info) -> str:
+        v = v.strip()
+        if v == "" and info.field_name == "sync_evening_time":
+            return v
+        try:
+            h, m = (int(p) for p in v.split(":"))
+        except ValueError:
+            raise ValueError(f"{info.field_name} must be HH:MM, got {v!r}") from None
+        if not (0 <= h <= 23 and 0 <= m <= 59):
+            raise ValueError(f"{info.field_name} must be HH:MM, got {v!r}")
+        return f"{h:02d}:{m:02d}"
+
+    @model_validator(mode="after")
+    def _window_order(self) -> Settings:
+        if self.sync_day_end < self.sync_day_start:  # zero-padded HH:MM compares correctly
+            raise ValueError("sync_day_end must not be before sync_day_start")
+        return self
 
     @field_validator("model_dir", "upload_dir", mode="before")
     @classmethod

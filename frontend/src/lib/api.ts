@@ -345,7 +345,9 @@ export interface QualityReport {
 export interface Capabilities {
   sems_configured: boolean;
   sems_sync_enabled: boolean;
+  sems_sync_schedule?: string | null;
   weather_sync_enabled: boolean;
+  weather_sync_schedule?: string | null;
   llm_configured: boolean;
   llm_provider: string;
   llm_model: string | null;

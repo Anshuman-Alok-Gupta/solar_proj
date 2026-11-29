@@ -376,6 +376,8 @@ def sync_all_sems_plants(db: Session, mode: str = "incremental") -> list[SyncLog
 
 
 def sems_status(db: Session, plant: Plant) -> dict[str, Any]:
+    from app.scheduler import describe_schedule
+
     s = get_settings()
     last = db.scalar(
         select(SyncLog)
@@ -400,6 +402,7 @@ def sems_status(db: Session, plant: Plant) -> dict[str, Any]:
         "configured": s.sems_configured,
         "scheduled": s.sems_sync_enabled and s.sems_configured,
         "interval_seconds": s.sems_sync_interval_seconds,
+        "schedule": describe_schedule(s, "sems"),
         "api_kind": "Unofficial SEMS+ app/web API (normal SEMS account). GoodWe OpenAPI is not available for household accounts.",
         "station_id_masked": (sid[:4] + "…" + sid[-4:]) if sid else None,
         "last_sync": {

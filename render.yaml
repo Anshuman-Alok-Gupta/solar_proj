@@ -12,6 +12,7 @@ services:
     region: singapore
     rootDir: backend
     dockerfilePath: ./Dockerfile
+    # /api/health never touches the database (Neon scale-to-zero); /api/health/db does
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
@@ -35,6 +36,7 @@ services:
         value: "true"
       - key: SEMS_SYNC_INTERVAL_SECONDS
         value: "900"
+      # SEMS/weather sync window (Asia/Kolkata): 06:00-19:30 plus 20:45; defaults in core/config.py
       # fewer glibc malloc arenas: keeps the 512 MB free instance comfortable during training
       - key: MALLOC_ARENA_MAX
         value: "2"

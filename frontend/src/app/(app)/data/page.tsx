@@ -240,7 +240,7 @@ export default function DataPage() {
     }
   }
 
-  const st = (sems.data ?? {}) as { configured?: boolean; scheduled?: boolean; interval_seconds?: number; api_kind?: string; last_successful_sync_at?: string | null; has_smart_meter?: boolean | null; latest_reading?: { ts: string; power_w: number | null; age_minutes: number } | null; last_sync?: { status: string; error?: string | null } | null };
+  const st = (sems.data ?? {}) as { configured?: boolean; scheduled?: boolean; interval_seconds?: number; schedule?: string | null; api_kind?: string; last_successful_sync_at?: string | null; has_smart_meter?: boolean | null; latest_reading?: { ts: string; power_w: number | null; age_minutes: number } | null; last_sync?: { status: string; error?: string | null } | null };
 
   return (
     <div>
@@ -253,7 +253,7 @@ export default function DataPage() {
             <StatusDot ok={st.configured ?? null} label={st.configured ? "Credentials configured on server" : "Not configured (set SEMS_ACCOUNT / SEMS_PASSWORD in .env)"} />
             <div className="text-muted-foreground">Last successful sync: {st.last_successful_sync_at ? ago(st.last_successful_sync_at) : "never"}</div>
             {st.last_sync?.status === "failed" && <div className="text-destructive">Last run failed: {st.last_sync.error}</div>}
-            <div className="text-muted-foreground">Scheduled polling: {st.scheduled ? `every ${Math.round((st.interval_seconds ?? 0) / 60)} min` : "off (SEMS_SYNC_ENABLED=false)"}</div>
+            <div className="text-muted-foreground">Scheduled polling: {st.scheduled ? (st.schedule ?? `every ${Math.round((st.interval_seconds ?? 0) / 60)} min`) : "off (SEMS_SYNC_ENABLED=false)"}</div>
             {st.has_smart_meter === false && <div className="text-xs text-muted-foreground">No smart meter: consumption/export are not measured.</div>}
             <div className="flex flex-wrap gap-2 pt-1">
               <Button size="sm" variant="outline" disabled={!st.configured || busy !== null} onClick={() => run("test", () => endpoints.semsTest(pid!))}>Test connection</Button>
@@ -268,7 +268,7 @@ export default function DataPage() {
           <CardHeader className="pb-2"><CardTitle className="flex items-center gap-2 text-base"><CloudDownload className="h-4 w-4" /> Weather (Open-Meteo)</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-sm">
             <StatusDot ok={plant.latitude != null} label={plant.latitude != null ? "Location set" : "Set latitude/longitude in Settings"} />
-            <div className="text-muted-foreground">Scheduled: {capabilities?.weather_sync_enabled ? "hourly" : "off"}</div>
+            <div className="text-muted-foreground">Scheduled: {capabilities?.weather_sync_enabled ? (capabilities.weather_sync_schedule ?? "on") : "off"}</div>
             <div className="text-muted-foreground">Last run: {wxLogs.data?.[0] ? `${ago(wxLogs.data[0].started_at)} (${wxLogs.data[0].status})` : "never"}</div>
             <div className="flex flex-wrap gap-2 pt-1">
               <Button size="sm" disabled={plant.latitude == null || busy !== null} onClick={() => run("wx", () => endpoints.weatherSync(pid!, "incremental"))}><RefreshCw className={busy === "wx" ? "h-4 w-4 animate-spin" : "h-4 w-4"} /> Sync weather</Button>
