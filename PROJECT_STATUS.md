@@ -50,6 +50,7 @@ Last updated: 2026-11-30 (see git log for later changes)
 ## Known issues / caveats
 
 - Only ~60 days of history: model metrics are noisy. The nightly retrain picks the active model automatically (with ~61 days Random Forest overtook the weather-scaled baseline on validation MAE).
+- SEMS `telecounting` (device energy counters) answers `A0400` for this account since at least 2026-11-22, day and night (telemetry still works). Until then every scheduled sync was marked failed and its live reading rolled back (daily rows and power curves were still saved via the curve commits). The snapshot now falls back to the station totals (`productionTotal` / `productionToday`, equal to the inverter for a single-inverter plant) and records `snapshot_note` on the sync log.
 - SEMS legacy endpoints (`GetMonitorDetailByPowerstationId`, power chart) return empty for this account; not used.
 - "new" SEMS login mode fails with code 100004 for this account; the client falls back to web/legacy automatically.
 - Open-Meteo archive lags ~6 days; recent days use archived forecasts (labelled by `source`).
