@@ -23,8 +23,9 @@ HH:MM" instead.)
 * Authentication: a **device token** in the `X-Device-Token` header. It is read-only and opens
   nothing but the dashboard image of one plant. Only its SHA-256 is stored on the server; it can be
   revoked at any time.
-* Schedule (IST, independent of the Kindle's own time zone): every 15 min from 06:00 to 19:30, once
-  at 21:00, then nothing until 06:00. Each request retries 4 times with backoff (20/40/80/160 s) and
+* Schedule (IST, independent of the Kindle's own time zone): at :02 and :32 from 06:02 to 19:32, once
+  at 21:02, then nothing until 06:02. That is two minutes after the backend's SEMS syncs (and nightly
+  ML at 21:00), so each request shares the database wake-up the sync caused (Neon free scales to zero). Each request retries 4 times with backoff (20/40/80/160 s) and
   a 120 s timeout, because Render's free tier needs about a minute to wake up.
 * Every 6th update is a full flashing refresh to clear ghosting.
 * **Savings** use your electricity bills: "Saved so far" is the web Overview's figure, measured from the
@@ -99,7 +100,7 @@ Touches are ignored, and the Kindle asks the server for nothing beyond its norma
   ```
 
   It signs in, revokes the Kindle's device token and tells you when the Kindle will notice: at its
-  next scheduled refresh (within 15 min during the day; after 21:00 not before 06:00) the server
+  next scheduled refresh (within 30 min during the day; after 21:02 not before 06:02) the server
   answers `403`, and the Kindle leaves the dashboard by itself. The screensaver comes back and the
   normal Kindle screen returns after a loading screen of ~30-60 s.
 * **Right now, at the Kindle:** hold the power button ~40 s to restart it. The dashboard is never

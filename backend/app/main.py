@@ -24,7 +24,7 @@ async def lifespan(app: FastAPI):
         ensure_admin_user(db)
     from app.scheduler import start_scheduler, stop_scheduler
 
-    start_scheduler()
+    start_scheduler(SessionLocal)  # same factory as the bootstrap (tests swap it)
     log.info("%s started (env=%s)", settings.app_name, settings.app_env)
     try:
         yield

@@ -3,8 +3,10 @@
 # Author: solar_proj
 # DontUseFBInk
 #
-# Shows the solar dashboard image full-screen and refreshes it (IST): every 15 min
-# 06:00-19:30, once at 21:00, then nothing until 06:00. Tapping this starts a
+# Shows the solar dashboard image full-screen and refreshes it (IST) at :02 and :32 from
+# 06:02 to 19:32, once at 21:02, then nothing until 06:02: two minutes after the backend's
+# SEMS syncs (and nightly ML at 21:00), so each request shares the database wake-up the sync
+# caused instead of waking it again (Neon free scales to zero). Tapping this starts a
 # background loop and returns at once. Touches are ignored (dedicated display): to stop it,
 # revoke the device token from the laptop (exits at the next refresh) or hold the power button ~40 s.
 # Config: /mnt/us/solar/config   Log: /mnt/us/solar/log.txt   See kindle/README.md.
@@ -58,16 +60,17 @@ running() {
 
 # --- schedule (IST = UTC+5:30, independent of the Kindle's time zone setting) ---
 
+# Day slots are HH:02 and HH:32 from 06:02 (362) to 19:32 (1172); evening slot 21:02 (1262).
 next_slot() {  # $1 = seconds since IST midnight -> next refresh in the same unit (may be >= 86400)
     m=$(($1 / 60))
-    if [ $m -lt 360 ]; then
-        s=360
-    elif [ $m -lt 1170 ]; then
-        s=$(((m / 15 + 1) * 15))
-    elif [ $m -lt 1260 ]; then
-        s=1260
+    if [ $m -lt 362 ]; then
+        s=362
+    elif [ $m -lt 1172 ]; then
+        s=$((((m - 2) / 30 + 1) * 30 + 2))
+    elif [ $m -lt 1262 ]; then
+        s=1262
     else
-        s=$((1440 + 360))
+        s=$((1440 + 362))
     fi
     echo $((s * 60))
 }

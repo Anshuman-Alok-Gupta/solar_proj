@@ -11,6 +11,47 @@ def test_health_and_capabilities(client):
     assert client.get("/api/health").json()["status"] == "ok"
     caps = client.get("/api/system/capabilities").json()
     assert "sems_configured" in caps and "llm_configured" in caps
+    assert "weather_sync_schedule" in caps and "sems_sync_schedule" in caps
+
+
+def test_health_never_touches_the_database(client):
+    """Render, Docker and cron-job.org ping /api/health: it must not wake Neon."""
+    from app.db.session import get_db
+    from app.main import app
+
+    def _no_db():
+        raise AssertionError("/api/health opened a database session")
+        yield  # pragma: no cover
+
+    saved = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = _no_db
+    try:
+        r = client.get("/api/health")
+    finally:
+        app.dependency_overrides[get_db] = saved
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "ok" and "time" in body and "database" not in body
+
+
+def test_health_db_checks_the_database(client):
+    from app.db.session import get_db
+    from app.main import app
+
+    body = client.get("/api/health/db").json()
+    assert body["status"] == "ok" and body["database"] is True
+
+    class _Down:
+        def execute(self, *a, **k):
+            raise RuntimeError("compute suspended")
+
+    saved = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = lambda: _Down()
+    try:
+        body = client.get("/api/health/db").json()
+    finally:
+        app.dependency_overrides[get_db] = saved
+    assert body["status"] == "degraded" and body["database"] is False
 
 
 def test_login_failure_and_unauthenticated(client):
@@ -133,10 +174,11 @@ def test_import_workflow_csv(client, auth, plant):
 
 def test_reports(client, auth, plant, db):
     pid = plant["id"]
-    seed_days(db, pid, n=40)
+    days = seed_days(db, pid, n=40)
     r = client.get(f"/api/plants/{pid}/reports/preview?kind=monthly", headers=auth)
     assert r.status_code == 200 and r.json()["content"]["generation"]["total_kwh"] > 0
-    r = client.post(f"/api/plants/{pid}/reports/generate?kind=weekly", headers=auth)
+    # anchor on the last seeded day: "this week" has no data on a Monday (seeded days end yesterday)
+    r = client.post(f"/api/plants/{pid}/reports/generate?kind=weekly&anchor={days[-1]}", headers=auth)
     assert r.status_code == 200
     rid = r.json()["id"]
     csv = client.get(f"/api/plants/{pid}/reports/{rid}/csv", headers=auth)

@@ -54,8 +54,9 @@ First login: `ADMIN_EMAIL` / `ADMIN_PASSWORD`. Then Settings → create/update t
 | `CORS_ORIGINS` | yes | frontend origin(s), comma separated |
 | `SEMS_ACCOUNT`, `SEMS_PASSWORD` | for live data | normal SEMS/SEMS+ app credentials (server-side only) |
 | `SEMS_STATION_ID` | optional | only for multi-station accounts |
-| `SEMS_SYNC_ENABLED`, `SEMS_SYNC_INTERVAL_SECONDS` | optional | scheduled polling (floor 300 s) |
-| `WEATHER_SYNC_ENABLED`, `WEATHER_SYNC_INTERVAL_SECONDS` | optional | hourly Open-Meteo sync |
+| `SEMS_SYNC_ENABLED`, `SEMS_SYNC_INTERVAL_SECONDS` | optional | scheduled polling; the interval is the step inside the sync window (default 900 s, floor 300 s) |
+| `WEATHER_SYNC_ENABLED`, `WEATHER_SYNC_INTERVAL_SECONDS` | optional | scheduled Open-Meteo sync, step inside the sync window (default 10800 s = 3 h) |
+| `SYNC_TIMEZONE`, `SYNC_DAY_START`, `SYNC_DAY_END`, `SYNC_EVENING_TIME` | optional | when the SEMS + weather syncs run (default Asia/Kolkata, 06:00–19:30 plus 20:45; empty evening time = none); see §8 "Neon usage" |
 | `LLM_PROVIDER` | for AI | `openai_compatible` (default) \| `anthropic` \| `none` |
 | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | for AI | any OpenAI-compatible endpoint. Examples: Groq `https://api.groq.com/openai/v1` + `llama-3.3-70b-versatile`; OpenRouter `https://openrouter.ai/api/v1` + a `:free` model; Gemini `https://generativelanguage.googleapis.com/v1beta/openai` + `gemini-2.0-flash`; Ollama `http://localhost:11434/v1` + `llama3.1` (no key) |
 | `LLM_FALLBACK_MODELS` | optional | comma-separated models tried when the primary returns 5xx/429/times out (e.g. `gemini-3-flash-preview,gemini-flash-lite-latest`); `LLM_TIMEOUT_SECONDS` (45) / `LLM_MAX_RETRIES` (1) |
@@ -135,8 +136,10 @@ Latest local run (2026-11-12): see the bottom of this file.
   order (sticky per answer so tool-call thought signatures stay valid).
 * Data was migrated with `pg_dump -Fc --no-owner --no-privileges` → `pg_restore` into Neon.
 * **Keep-awake** is live: cron-job.org → `GET /api/health` every 10 min (verified in Render logs).
-* **SEMS polling** runs on Render (`SEMS_SYNC_ENABLED=true`, 900 s). The scheduler runs the first SEMS sync
-  ~90 s and the first weather sync ~45 s after each start, then on the interval.
+  `/api/health` never touches the database; `/api/health/db` runs `SELECT 1` (for people only).
+* **SEMS polling** runs on Render (`SEMS_SYNC_ENABLED=true`): every 15 min 06:00–19:30 IST plus 20:45,
+  weather every 3 h plus 20:45 (see "Neon usage" below). After a restart a sync runs ~90 s later only if
+  a scheduled run was missed (the last successful one is older than the most recent scheduled time).
 * **Memory:** full training + SHAP peaks at ~360 MB of the 512 MB; `MALLOC_ARENA_MAX=2` limits glibc fragmentation.
 
 ### Sharing and accounts
@@ -184,12 +187,72 @@ Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README
   committed images).
 * **Kindle side** (`kindle/`): `solar_dashboard.sh` (scriptlet; starts a `setsid`/`nohup` loop and exits),
   `stop_dashboard.sh`, `config.example`. Files must stay LF (`.gitattributes`). Loop: config from
-  `/mnt/us/solar/config`, screensaver off, UI stopped (`STOP_UI=1`), refresh every 15 min 06:00–19:30 IST +
-  21:00, `curl -m 120` with 4 tries, atomic `mv`, FBInk full refresh every 6th update, after each good update an offline copy
+  `/mnt/us/solar/config`, screensaver off, UI stopped (`STOP_UI=1`), refresh at :02 and :32 06:02–19:32 IST +
+  21:02 (two minutes after the backend's syncs, so it shares their database wake-up), `curl -m 120` with 4 tries, atomic `mv`, FBInk full refresh every 6th update, after each good update an offline copy
   (`?layout=offline`, saved as `offline.png`) that is shown instead of an error when an update fails, log rotated at 64 KB,
   pid file against double starts. Touches are ignored (`TOUCH_TO_EXIT=0` default, dedicated wall display);
   the off switch is revoking the token from the laptop (`kindle/remote_stop.ps1`): the next scheduled fetch gets
   403 and the loop runs `stop_dashboard.sh`. `kindle/new_token.ps1` creates a token and writes `E:\solar\config`. The Kindle runs on a USB power supply, so it is not suspended between updates.
+
+### Neon usage (free plan: 100 CU-hours per project per month)
+
+Neon bills compute while the database is awake and suspends it after **5 minutes without activity**
+(fixed on the free plan). The compute is 0.25 CU, so 100 CU-hours = 400 awake hours a month (~13 h/day).
+
+**What happened in November 2026.** From 12 Nov (project created) to 30 Nov the database was awake ~398 of
+~423 hours (94 %) and used **99.6 CU-hours** (`compute_time_seconds` 358 447 at 0.25 CU), i.e. it almost
+never slept. Causes:
+
+* `GET /api/health` ran `SELECT 1`, and it was called by Render's health check, the Docker HEALTHCHECK
+  (every 30 s) and cron-job.org (every 10 min, to keep the Render instance awake). Every call woke Neon.
+* SEMS sync every 900 s and weather sync every hour, around the clock.
+* SQLAlchemy's default pool kept idle connections open between requests and jobs. Neon's
+  cost-optimisation guide lists long-lived connections as something that can keep a compute from
+  scaling to zero (another Neon guide says idle connections are simply dropped on suspend, so this is
+  handled defensively).
+* The Kindle fetched at :00/:15/:30/:45, at the same moment as (or just before) the sync of that slot.
+
+**What wakes it now** (all times Asia/Kolkata, `app/scheduler.py`, hours in `core/config.py`):
+
+| What | When | Notes |
+|---|---|---|
+| SEMS sync (incremental + curve backfill) | every 15 min 06:00–19:30, and 20:45 | `SEMS_SYNC_INTERVAL_SECONDS`, `SYNC_DAY_START`/`SYNC_DAY_END`, `SYNC_EVENING_TIME` |
+| Weather sync | 06:00, 09:00, 12:00, 15:00, 18:00, 20:45 | on SEMS slots, so it runs in the same wake-up |
+| Nightly ML | 21:00 | retrain, forecasts, anomalies |
+| Kindle | :02 and :32 06:02–19:32, and 21:02 | inside the wake-up of the :00/:30 sync or of nightly ML |
+| People using the website / API | whenever | each visit keeps it awake ≥ 5 min |
+| Backend start (deploy) | on deploy | `alembic upgrade` + admin bootstrap; a missed sync runs ~90 s later |
+| `/api/health/db` | only when someone opens it | never point a monitor at it |
+
+`/api/health` (Render health check, Docker HEALTHCHECK, cron-job.org) no longer touches the database.
+The engine uses `NullPool` (`app/db/session.py`): no connection stays open between requests or jobs.
+Jobs due at the same time run one after the other in one job (SEMS first), and all database jobs share
+a lock, so they share one wake-up.
+
+**Expected usage after the change** (estimate; one wake-up ≈ run time + 5 idle minutes):
+
+| Item | Per day |
+|---|---|
+| 28 day slots at :00/:30 (sync ~1 min, Kindle at :02, then 5 min idle) | 28 × 7 min = 196 min |
+| 27 day slots at :15/:45 (sync only) | 27 × 6 min = 162 min |
+| 20:45 SEMS + weather | ~7 min |
+| 21:00 nightly ML (training on Render free is slow; Kindle at 21:02 inside it) | ~15 min |
+| Website use (assumption) | ~30 min |
+| **Total** | **~410 min ≈ 6.8 h** |
+
+6.8 h × 31 days ≈ 212 h × 0.25 CU ≈ **53 CU-hours a month**, about half the allowance. The database
+sleeps ~21:15–06:00 and ~9 of every 15 minutes during the day. If it is still tight, a 30-min SEMS step
+(`SEMS_SYNC_INTERVAL_SECONDS=1800`) halves the day slots: ≈ 4.5 h/day ≈ 35 CU-hours.
+
+**Checking usage.**
+
+* Neon Console → project → **Dashboard** / **Usage**: compute (CU-hours) used in the current period
+  (resets on the 1st, 00:00 UTC = 05:30 IST). Neon e-mails a warning at 80 %.
+* Neon Console → project → **Monitoring** (branch `main`, its compute): the graphs have gaps while the
+  compute is suspended. After this change expect nothing ~21:15–06:00 and short bursts during the day.
+* CLI (read-only): `npx neonctl projects get <project-id> --org-id <org-id> -o json` →
+  `compute_time_seconds / 3600` = CU-hours this period, `active_time_seconds / 3600` = awake hours,
+  `consumption_period_start` / `consumption_period_end` = the period.
 
 ### Docker / self-hosted
 
@@ -206,7 +269,7 @@ See `PROJECT_STATUS.md` → "Incomplete / next priorities".
 | Check | Result |
 |---|---|
 | `uv run ruff check .` (backend) | All checks passed |
-| `uv run pytest -q` (backend, PostgreSQL 18, `solar_test` DB) | **81 passed** in ~85 s (2026-11-28, incl. 14 Kindle tests) |
+| `uv run pytest -q` (backend, PostgreSQL 18, `solar_test` DB) | **112 passed** in ~106 s (2026-11-30, incl. scheduler + health tests) |
 | Kindle scripts (2026-11-28) | `dash -n` clean; end-to-end loop under `dash` with stubbed `fbink`/`lipc` against a local backend; not yet run on the device |
 | `npx tsc --noEmit` (frontend) | clean |
 | `npm run lint` (frontend) | 0 errors, 1 intentional warning (hard redirect on 401) |
