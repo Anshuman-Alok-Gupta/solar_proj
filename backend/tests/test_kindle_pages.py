@@ -220,7 +220,19 @@ def test_savings_page_reuses_the_bills_overview(client, auth, plant, db, monkeyp
     kindle_render.draw(snap)
     assert "SAVED SO FAR" in texts and "LAST BILL" in texts and "NEXT BILL" in texts
     assert kindle_render.fmt_money(s.measured, "INR") in texts
-    assert any(t.startswith("Bought ") for t in texts) and any(t.startswith("Sold ") for t in texts)
+    # what the house used in the bill period: from the grid + straight from the panels
+    used, solar_used = analysis["consumption_kwh"], analysis["self_consumed_kwh"]
+    assert s.last_bill["used"] == used and s.last_bill["solar_used"] == solar_used
+    assert used == pytest.approx(bill.import_kwh + solar_used, abs=0.1)
+    assert f"Used {used:.0f} units" in texts
+    assert f"From grid {bill.import_kwh:.0f}" in texts or bill.import_kwh / used < 0.2
+    assert any(t.startswith("Solar made ") and f"sold {bill.export_kwh:.0f}" in t for t in texts)
+
+    # a bill without a generation figure falls back to bought vs sold
+    s.last_bill["used"] = s.last_bill["solar_used"] = None
+    texts.clear()
+    kindle_render.draw(snap)
+    assert "Grid this bill (units)" in texts and any(t.startswith("Bought ") for t in texts)
 
 
 # --------------------------------------------------------------------------- health: performance check

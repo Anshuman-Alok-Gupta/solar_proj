@@ -192,8 +192,9 @@ Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README
     reading); BY MONTH from `analytics.monthly_series` (current month grey "so far"; a month that starts
     part-way at `installation_date`, else the first data day, is marked * with a footnote).
   * **Savings:** only `bills.bills_overview` numbers (no new money maths): `summary.to_date` measured + the
-    labelled estimate for unbilled days, the latest bill's analysis (without solar / paid / saved, bought vs
-    sold units, solar meter, banked units), NEXT BILL from `bill_status()` with the expected reading date
+    labelled estimate for unbilled days, the latest bill's analysis (without solar / paid / saved; units used
+    in the bill period = `consumption_kwh` as a bar split into from the grid (import) and straight from
+    the panels (`self_consumed_kwh` = generation − export); solar made, sold, banked units), NEXT BILL from `bill_status()` with the expected reading date
     (`next_bill()`), this month's kWh. Without bills: this month's tariff estimate, labelled "(ESTIMATE)".
   * **Health:** performance check = kWh per kWh/m² of `weather_daily.gti_sum_wh_m2` over the last 30 days on
     clear-ish days (irradiance ≥ 80 % of the best within ±3 days and ≥ 60 % of the window's best; cloudy days

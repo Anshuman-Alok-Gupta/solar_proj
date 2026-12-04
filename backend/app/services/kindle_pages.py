@@ -233,6 +233,10 @@ def collect_savings(db: Session, plant: Plant, snap: kr.Snapshot, today: date) -
             "solar_meter": a.get("generation_kwh"),
             "solar_from": a.get("generation_source"),
             "banked": (a.get("bank") or {}).get("balance_kwh"),
+            # what the house used in the bill period (the bills analysis: import + generation -
+            # export) and the part of it that came straight from the panels (generation - export)
+            "used": a.get("consumption_kwh"),
+            "solar_used": a.get("self_consumed_kwh"),
         }
     page.next_kind, page.next_title, page.next_detail = next_bill([b for b, _ in rows], today)
     return page
@@ -587,6 +591,21 @@ def draw_week(c: kr.Canvas, p: WeekPage):
         c.text(M, 1366, p.install_note, 24)
 
 
+def _split_bar(c: kr.Canvas, top: float, share: float, left: str, right: str) -> float:
+    """A full-width bar: black for ``share`` (0..1) with ``left`` in white, light grey for the rest
+    with ``right``. Labels that do not fit their part are left out. Returns the next text baseline."""
+    bot = top + 48
+    split = M + (R - M) * min(max(share, 0.0), 1.0)
+    c.rect(M, top, R, bot, fill=LIGHT)
+    c.rect(M, top, split, bot, fill=BLACK)
+    c.rect(M, top, R, bot, outline=BLACK, width=3)
+    if c.width(left, 30, True) + 24 < split - M:
+        c.text(M + 12, bot - 14, left, 30, True, fill=WHITE)
+    if c.width(right, 30, True) + 24 < R - split:
+        c.text(R - 12, bot - 14, right, 30, True, anchor="rs")
+    return bot + 38
+
+
 def draw_savings(c: kr.Canvas, p: SavingsPage, currency: str):
     _title(c, "SAVINGS & BILLS")
     money = lambda v: kr.fmt_money(v, currency)  # noqa: E731
@@ -631,29 +650,32 @@ def draw_savings(c: kr.Canvas, p: SavingsPage, currency: str):
             c.text(R, y, money(v), 40, True, anchor="rs")
             y += 62
         bought, sold = lb["bought"] or 0.0, lb["sold"] or 0.0
-        if bought + sold > 0:
-            y += 8
-            c.text(M, y, "Grid this bill (units)", 30, True)
-            top, bot = y + 32, y + 80
-            split = M + (R - M) * bought / (bought + sold)
-            c.rect(M, top, R, bot, fill=LIGHT)
-            c.rect(M, top, split, bot, fill=BLACK)
-            c.rect(M, top, R, bot, outline=BLACK, width=3)
-            lab_b, lab_s = f"Bought {bought:.0f}", f"Sold {sold:.0f}"
-            if c.width(lab_b, 30, True) + 24 < split - M:
-                c.text(M + 12, bot - 14, lab_b, 30, True, fill=WHITE)
-            if c.width(lab_s, 30, True) + 24 < R - split:
-                c.text(R - 12, bot - 14, lab_s, 30, True, anchor="rs")
-            y = bot + 38
+        used, solar_used = lb.get("used"), lb.get("solar_used")
+        y += 8
+        if used and used > 0 and solar_used is not None:
+            # what the house used, split into units from the grid and units straight from the panels
+            c.text(M, y, f"Used {used:.0f} units", 32, True)
+            c.text(
+                R,
+                y,
+                f"{bought / used * 100:.0f}% grid · {solar_used / used * 100:.0f}% solar",
+                28,
+                anchor="rs",
+            )
+            y = _split_bar(c, y + 30, bought / used, f"From grid {bought:.0f}", f"Solar {solar_used:.0f}")
             parts = []
             if lb["solar_meter"] is not None:
-                parts.append(
-                    f"Solar {'meter' if lb['solar_from'] == 'bill' else 'inverter'} {lb['solar_meter']:.0f} units"
-                )
+                parts.append(f"Solar made {lb['solar_meter']:.0f}")
+            parts.append(f"sold {sold:.0f}")
             if lb["banked"] is not None:
                 parts.append(f"banked {lb['banked']:.0f} units")
-            if parts:
-                c.text(M, y, " · ".join(parts), 30)
+            line = " · ".join(parts)
+            c.text(M, y, line, c.fit(line, 30, False, R - M))
+        elif bought + sold > 0:  # no generation figure: bought vs sold only
+            c.text(M, y, "Grid this bill (units)", 30, True)
+            y = _split_bar(c, y + 32, bought / (bought + sold), f"Bought {bought:.0f}", f"Sold {sold:.0f}")
+            if lb["banked"] is not None:
+                c.text(M, y, f"banked {lb['banked']:.0f} units", 30)
         y += 54
         c.hline(y, width=3)
         y += 48
