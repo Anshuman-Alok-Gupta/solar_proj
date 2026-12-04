@@ -91,7 +91,8 @@ data instead.)
 
 * **Pages.** Today (the day screen above), **Week** (last 30 days, best / lowest / trend, this week vs
   the same time last week, kWh by month), **Savings** (saved so far from your bills plus the labelled
-  estimate for days not billed yet, the last bill, the next-bill reminder, this month's kWh) and
+  estimate for days not billed yet, the last bill with the units the house used split into "from grid"
+  and "solar", the next-bill reminder, this month's kWh) and
   **Health** (performance check and the status of inverter, syncs, forecast model, alerts and the last
   panel cleaning). The dots in the footer show which page is up; faint ‹ › mark the tap edges.
 * **No extra requests.** At each scheduled update the Kindle downloads Today and then, in the same

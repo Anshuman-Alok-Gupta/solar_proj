@@ -173,6 +173,14 @@ def test_reads_the_numbers_and_nothing_private():
     _assert_private_absent(iso(f))
 
 
+def test_history_row_on_the_import_line_is_not_read_as_meter_units():
+    # a later bill: the month-history table grows a row that lines up with the Import meter row
+    extra = [(0, 312.7, 448.7, "194"), (0, 353.7, 448.7, "264"), (0, 391.7, 448.7, "332")]
+    res = parse_bill(fake_bill_pdf(LAYOUT + extra))
+    assert res["warnings"] == []
+    assert (res["fields"]["import_kwh"], res["fields"]["export_kwh"]) == (170, 302)
+
+
 def test_missing_sections_become_warnings_not_errors():
     layout = [i for i in LAYOUT if i[3] not in ("Bank Solar Units", "@ 1.60")]
     res = parse_bill(fake_bill_pdf(layout))

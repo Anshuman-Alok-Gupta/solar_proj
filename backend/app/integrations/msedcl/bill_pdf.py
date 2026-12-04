@@ -123,10 +123,14 @@ def _numbers(items: list[Item], *, y_min: float, y_max: float, x_min: float = -1
     return out
 
 
-def _row_numbers(items: list[Item], anchor: Item, *, after_x: bool = True) -> list[float]:
+def _row_items(items: list[Item], anchor: Item, *, after_x: bool = True) -> list[tuple[Item, float]]:
     vals = _numbers(items, y_min=anchor.y - ROW_TOL, y_max=anchor.y + ROW_TOL)
     vals = [(i, v) for i, v in vals if not after_x or i.x > anchor.x]
-    return [v for _, v in sorted(vals, key=lambda p: p[0].x)]
+    return sorted(vals, key=lambda p: p[0].x)
+
+
+def _row_numbers(items: list[Item], anchor: Item, *, after_x: bool = True) -> list[float]:
+    return [v for _, v in _row_items(items, anchor, after_x=after_x)]
 
 
 # --------------------------------------------------------------------------- sections
@@ -181,9 +185,13 @@ def _header(p0: Page, out: dict[str, Any], warn: list[str]) -> None:
 
 def _meters(p0: Page, out: dict[str, Any], warn: list[str]) -> None:
     items = p0.items
+    # The meter table's last column is "Consumption"; the bill's month-history table starts to its
+    # right and can share a row with a meter line, so numbers past that column are not meter values.
+    head = _find(items, r"^Consumption$")
+    x_max = head.x + 80 if head else 1e9
     for label, key in (("Import", "import_kwh"), ("Export", "export_kwh"), ("Generation", "generation_kwh")):
         anchor = next((i for i in items if i.text == label), None)
-        vals = _row_numbers(items, anchor) if anchor else []
+        vals = [v for i, v in _row_items(items, anchor) if i.x <= x_max] if anchor else []
         if len(vals) >= 4:
             cur, prev, mf, units = vals[0], vals[1], vals[2], vals[-1]
             out[key] = units

@@ -203,7 +203,7 @@ def _pages(day: kr.Snapshot, full_curve: list, out_dir: Path) -> None:
         measured=4547.0, measured_bills=1, estimated=1346.0, estimated_days=50, month_kwh=39.0,
         last_bill={"from": date(2026, 9, 19), "to": date(2026, 10, 14), "without": 4992.0, "paid": 445.0,
                    "saved": 4547.0, "bought": 170.0, "sold": 302.0, "solar_meter": 456.0, "solar_from": "bill",
-                   "banked": 202.0},
+                   "banked": 202.0, "used": 324.0, "solar_used": 154.0},
         next_kind=kind, next_title=title, next_detail=detail,
     )  # fmt: skip
     save("savings", "savings", savings)
