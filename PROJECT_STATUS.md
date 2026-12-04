@@ -1,6 +1,6 @@
 # PROJECT_STATUS
 
-Last updated: 2026-11-30 (see git log for later changes)
+Last updated: 2026-12-04 (see git log for later changes)
 
 ## Completed
 
@@ -34,6 +34,7 @@ Last updated: 2026-11-30 (see git log for later changes)
 - [x] Frontend automated tests (Vitest + Testing Library: API client, formatters, components) in CI.
 - [x] Measured training memory: train all 7 models + SHAP + forecast + detect peaks at ~360 MB RSS, inside Render free's 512 MB (`MALLOC_ARENA_MAX=2` set to limit fragmentation).
 
+- [x] Kindle day screen v2 (branch `kindle-v2`, 2026-12-04): today's kWh against today's forecast with an On track / Ahead / Behind pill (±10 % of "expected by now" = forecast × yesterday's share of energy by this time, or a clear-sky sine day when yesterday's curve is unusable; no pill before 08:30 or under 0.5 kWh expected) and a progress bar with an expected-by-now tick; chart y-axis scaled to max(today's, yesterday's peak) × 1.25 in 0.5 kW steps instead of the 5 kW capacity, yesterday as a dashed line with a legend; hourly sky strip from `weather_hourly` cloud cover (observed, else latest forecast); LAST 7 DAYS bar strip (also on the night screen); tomorrow + month/savings on one line. Same request and 5-min cache, no new jobs (one extra intraday read, one hourly-weather query, one daily-series read). Samples in `docs/screenshots/kindle-v2-*.png` from `backend/scripts/render_kindle_mock.py` (made-up values, no DB).
 - [x] Neon compute usage (branch `neon-usage`, 2026-11-30): November used 99.6 of 100 CU-hours (database awake ~94 % of the time). `/api/health` no longer queries the database, syncs run only in daylight + 20:45 IST, NullPool closes connections after every request/job, the Kindle refreshes right after the syncs. Estimate ≈ 6.8 h awake/day ≈ 53 CU-hours/month; details in `HANDOFF.md` §8 "Neon usage".
 
 ## Incomplete / next priorities
@@ -76,9 +77,9 @@ npm install
 npm run dev   # http://localhost:3000  (login: ADMIN_EMAIL / ADMIN_PASSWORD from .env)
 ```
 
-## Test status (2026-11-30)
+## Test status (2026-12-04)
 
-- Backend: `ruff check` clean, `pytest` **112 passed** (scheduler window/startup rule, health endpoints, Kindle device tokens/PNG/renderer/cache, energy store, ingestion, SEMS client mocked, ML, API, AI loop, provider compat, sharing/roles, PDF, slab tariff, nightly ML, bill reader on a synthetic bill + any real bills in `data/samples/private/bills/`).
+- Backend: `ruff check` clean, `pytest` **126 passed** (Kindle v2 pace/scale/sky/week, scheduler window/startup rule, health endpoints, Kindle device tokens/PNG/renderer/cache, energy store, ingestion, SEMS client mocked, ML, API, AI loop, provider compat, sharing/roles, PDF, slab tariff, nightly ML, bill reader on a synthetic bill + any real bills in `data/samples/private/bills/`).
 - Frontend: `tsc` clean, `eslint` 0 errors, `vitest` **22 passed**, `next build` success (12 routes).
 - Live smoke test against the running stack: all pages and their API calls return 200 with the real 61-day dataset.
 - Details and commands: `HANDOFF.md` §7 and §10.

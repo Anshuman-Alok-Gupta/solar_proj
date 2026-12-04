@@ -1,19 +1,41 @@
 # Kindle e-ink solar dashboard
 
-Turns a jailbroken Kindle into a wall display for the plant: today's kWh in huge digits, power now,
-today's 5-minute power curve, tomorrow's forecast with its range, this month's kWh and estimated
-savings and the Kindle's battery (alerts stay in the web app's Anomaly Centre). After sunset it switches to a calm night
-screen: generated today and total generated so far as two big rows, then tomorrow's forecast,
-this month and the next update time.
+Turns a jailbroken Kindle into a wall display for the plant. The day screen answers "is today a good
+day?" at a glance: today's kWh against today's forecast (an **On track / Ahead / Behind** pill and a
+progress bar), power now, today's power curve over yesterday's, the sky hour by hour, the last 7 days,
+tomorrow's forecast, this month and savings, and the Kindle's battery (alerts stay in the web app's
+Anomaly Centre). After sunset it switches to a calm night screen: generated today and total generated
+so far as two big rows, tomorrow's forecast, the last 7 days, this month and the next update time.
 
-| Day | Night |
-|---|---|
-| ![day](../docs/screenshots/kindle-dashboard.png) | ![night](../docs/screenshots/kindle-dashboard-night.png) |
+| Day (12:20) | Morning (07:45) | Cloudy (13:10) | Night |
+|---|---|---|---|
+| ![day](../docs/screenshots/kindle-v2-day.png) | ![morning](../docs/screenshots/kindle-v2-morning.png) | ![cloudy](../docs/screenshots/kindle-v2-cloudy.png) | ![night](../docs/screenshots/kindle-v2-night.png) |
 
-(Samples rendered from a local copy of the data with the clock pinned to 12 Nov 2026, see
-`backend/scripts/render_kindle_sample.py`; the night sample says "No live data since 12:30" because that
-copy has no readings after 12:30. After sunset a normal sleeping inverter shows "Inverter asleep since
-HH:MM" instead.)
+(Samples drawn from made-up values without a database: `cd backend; uv run python
+scripts/render_kindle_mock.py ../docs/screenshots`. The pace, chart scale and sky icons are computed by
+the renderer from those values. `scripts/render_kindle_sample.py` renders from a local copy of the real
+data instead.)
+
+### What the day screen shows
+
+* **Today so far + pace.** Today's kWh, and on the right "Forecast today ~X kWh" (the latest stored
+  forecast for today; hidden like every forecast when its model was trained on demo data). The bar runs
+  from 0 to that forecast, filled to today's kWh, with a tick at "expected by now" = today's forecast ×
+  the share of yesterday's energy made by the same time of day (if yesterday's curve is unusable:
+  incomplete, holes over an hour or under 0.5 kWh, the share of a clear-sky sine day between today's
+  sunrise and sunset). Within ±10 % of that is **On track**, above **Ahead**, below **Behind**. Before
+  08:30, or while less than 0.5 kWh is expected, there is no pill. No forecast for today: no bar, no pill.
+* **Now + peak**, then the **chart**: today as a grey area with a thick line, yesterday as a dashed line.
+  The power axis fits the day (the higher of today's and yesterday's peak + 25 %, in 0.5 kW steps, at
+  least 1 kW), not the plant's 5 kW capacity. Gaps over 15 min in either curve stay gaps.
+* **Sky**: one icon per daylight hour from the hourly cloud cover (observed where stored, else the latest
+  forecast): filled sun < 10 %, outline sun < 30 %, sun and cloud < 70 %, grey cloud from 70 %. Left out
+  when there is no weather data.
+* **Last 7 days**: the 7 previous days as black bars (real data only; a missing day keeps its slot with
+  "—") and today as a grey bar inside a dashed outline that reaches today's forecast; "avg" is the mean
+  of the full days.
+* **Tomorrow** (forecast) and **Month** kWh with savings ("saved so far" from the bills, "saved ~" the
+  tariff estimate without bills) on one line.
 
 ## How it works
 

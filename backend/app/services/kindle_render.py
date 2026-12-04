@@ -28,7 +28,7 @@ from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from app.db.models import DataSource, Forecast, ModelVersion, Plant
+from app.db.models import DataSource, Forecast, ModelVersion, Plant, WeatherHourly, WeatherKind
 from app.services import analytics
 from app.services import bills as bills_svc
 
@@ -47,6 +47,14 @@ SCHEDULE_FIRST_MIN, SCHEDULE_LAST_MIN, SCHEDULE_EVENING_MIN, SCHEDULE_STEP_MIN =
 )
 # The calm screen shows a big "Next update HH:MM" only when it is far away (evening and night)
 FAR_REFRESH_MIN = 30
+
+# Pace of today against today's forecast: none before 08:30 (too early to say) or while less than
+# 0.5 kWh is expected; within ±10 % of the expected energy is "On track".
+PACE_FROM_MIN = 8 * 60 + 30
+PACE_MIN_EXPECTED_KWH = 0.5
+PACE_TOLERANCE = 0.10
+# Power curves are never drawn across a gap longer than this (minutes): missing data stays visible
+GAP_MIN = 15
 
 # e-ink palette (multiples of 17 = exact 16-level greys)
 BLACK, DARK, MID, LIGHT, FAINT, WHITE = 0, 68, 136, 187, 221, 255
@@ -92,6 +100,16 @@ class Snapshot:
     saved_measured: float | None = None
     saved_estimated: float | None = None
     bill_status: tuple[str, str] | None = None  # ("ok" | "due" | "none", text)
+    # Today against today's forecast (the forecast is hidden like ``forecast`` when its model was
+    # trained on synthetic data; then there is no bar and no pace).
+    today_forecast: dict[str, Any] | None = None
+    today_forecast_hidden_reason: str | None = None
+    expected_by_now: float | None = None  # kWh today's forecast expects by now
+    expected_basis: str | None = None  # "yesterday" (its curve's shape) | "clear-sky" (sine day)
+    pace_status: str | None = None  # "On track" | "Ahead" | "Behind" | None (too early / no forecast)
+    yesterday_curve: list[tuple[float, float]] = field(default_factory=list)  # (local minute, W)
+    sky: list[tuple[int, float]] = field(default_factory=list)  # (local hour, cloud cover %)
+    week: list[tuple[date, float | None]] = field(default_factory=list)  # 7 previous days + today
 
 
 def sun_times(day: date, lat: float, lon: float, tz: ZoneInfo) -> tuple[datetime, datetime] | None:
@@ -231,6 +249,148 @@ def _forecast_for(db: Session, plant: Plant, target: date) -> tuple[dict[str, An
     }, None
 
 
+# --------------------------------------------------------------------------- pace, scale, sky
+
+
+def curve_segments(curve: list[tuple[float, float]], gap: float = GAP_MIN) -> list[list[tuple[float, float]]]:
+    """Split a (minute, W) curve wherever readings are more than ``gap`` minutes apart."""
+    segments: list[list[tuple[float, float]]] = []
+    last: float | None = None
+    for m, w in curve:
+        if last is None or m - last > gap:
+            segments.append([])
+        segments[-1].append((m, w))
+        last = m
+    return segments
+
+
+def curve_energy_kwh(curve: list[tuple[float, float]], until: float | None = None) -> float:
+    """Energy under a (minute, W) curve (trapezoids, not across gaps), optionally up to ``until``."""
+    wh_min = 0.0
+    for seg in curve_segments(curve):
+        for (m0, w0), (m1, w1) in zip(seg, seg[1:], strict=False):
+            if until is not None and m0 >= until:
+                break
+            if until is not None and m1 > until:
+                w1 = w0 + (w1 - w0) * (until - m0) / (m1 - m0)
+                m1 = until
+            wh_min += (w0 + w1) / 2 * (m1 - m0)
+    return wh_min / 60 / 1000
+
+
+def usable_day_curve(curve: list[tuple[float, float]], rise_min: float, set_min: float) -> bool:
+    """A whole day's curve whose shape can stand for today's: at least 0.5 kWh, starting within
+    2.5 h of sunrise, ending within 2.5 h of sunset and with no hole longer than an hour."""
+    if len(curve) < 2 or curve_energy_kwh(curve) < 0.5:
+        return False
+    if curve[0][0] > rise_min + 150 or curve[-1][0] < set_min - 150:
+        return False
+    return all(b[0] - a[0] <= 60 for a, b in zip(curve, curve[1:], strict=False))
+
+
+def clear_sky_share(at_min: float, rise_min: float, set_min: float) -> float:
+    """Share of a clear day's energy produced by ``at_min``: power ~ sin between sunrise and
+    sunset, so the share is (1 - cos(pi * f)) / 2 with f the fraction of daylight gone."""
+    if set_min <= rise_min or at_min <= rise_min:
+        return 0.0
+    if at_min >= set_min:
+        return 1.0
+    return (1 - math.cos(math.pi * (at_min - rise_min) / (set_min - rise_min))) / 2
+
+
+def expected_share(
+    at_min: float, yesterday: list[tuple[float, float]], rise_min: float, set_min: float
+) -> tuple[float, str]:
+    """Share of today's energy expected by ``at_min``: yesterday's energy up to the same local time
+    divided by yesterday's total, or a clear-sky day's share when yesterday has no usable curve."""
+    if usable_day_curve(yesterday, rise_min, set_min):
+        return curve_energy_kwh(yesterday, at_min) / curve_energy_kwh(yesterday), "yesterday"
+    return clear_sky_share(at_min, rise_min, set_min), "clear-sky"
+
+
+def pace_status(today_kwh: float | None, expected_kwh: float | None, now_min: float) -> str | None:
+    if today_kwh is None or expected_kwh is None:
+        return None
+    if now_min < PACE_FROM_MIN or expected_kwh < PACE_MIN_EXPECTED_KWH:
+        return None
+    if today_kwh > expected_kwh * (1 + PACE_TOLERANCE):
+        return "Ahead"
+    if today_kwh < expected_kwh * (1 - PACE_TOLERANCE):
+        return "Behind"
+    return "On track"
+
+
+def chart_y_max_kw(today_peak_w: float | None, yesterday_peak_w: float | None) -> float:
+    """Top of the power axis: the higher of today's and yesterday's peak plus 25 % headroom,
+    rounded up to 0.5 kW, at least 1 kW (not the plant capacity: the curve should fill the chart)."""
+    peak_kw = max(today_peak_w or 0.0, yesterday_peak_w or 0.0) / 1000 * 1.25
+    return max(1.0, math.ceil(peak_kw / 0.5 - 1e-9) * 0.5)
+
+
+def sky_icon(cloud_pct: float) -> str:
+    if cloud_pct < 10:
+        return "sun"
+    if cloud_pct < 30:
+        return "sun_outline"
+    if cloud_pct < 70:
+        return "partly"
+    return "cloud"
+
+
+def week_average(week: list[tuple[date, float | None]]) -> float | None:
+    """Average of the full days in the week strip (the last entry is today, left out)."""
+    vals = [v for _, v in week[:-1] if v is not None]
+    return sum(vals) / len(vals) if vals else None
+
+
+def _curve(day: dict[str, Any], tz: ZoneInfo) -> list[tuple[float, float]]:
+    out = []
+    for r in day["readings"]:
+        if r["power_w"] is None:
+            continue
+        t = datetime.fromisoformat(r["ts"]).astimezone(tz)
+        out.append((t.hour * 60 + t.minute + t.second / 60, float(r["power_w"])))
+    return out
+
+
+def _sky(
+    db: Session, plant: Plant, day: date, tz: ZoneInfo, observed: list[dict[str, Any]], hours: range
+) -> list[tuple[int, float]]:
+    """Cloud cover per local hour of ``day``: observed where stored, else the latest issued forecast
+    for that hour (one query; the observed rows come from ``analytics.intraday``)."""
+    start = datetime.combine(day, datetime.min.time(), tzinfo=tz).astimezone(UTC)
+    rows = db.execute(
+        select(WeatherHourly.ts, WeatherHourly.cloud_cover)
+        .where(
+            WeatherHourly.plant_id == plant.id,
+            WeatherHourly.kind == WeatherKind.FORECAST,
+            WeatherHourly.ts >= start,
+            WeatherHourly.ts < start + timedelta(days=1),
+        )
+        .distinct(WeatherHourly.ts)
+        .order_by(WeatherHourly.ts, desc(WeatherHourly.issued_at))
+    ).all()
+    by_hour: dict[int, float] = {}
+    for ts, cloud in rows:
+        if cloud is not None:
+            by_hour[ts.astimezone(tz).hour] = float(cloud)
+    for w in observed:
+        if w["cloud_cover"] is not None:
+            by_hour[datetime.fromisoformat(w["ts"]).astimezone(tz).hour] = float(w["cloud_cover"])
+    return [(h, by_hour[h]) for h in hours if h in by_hour]
+
+
+def _week(db: Session, plant: Plant, today: date, today_kwh: float | None) -> list[tuple[date, float | None]]:
+    """The 7 previous days and today from real (non-synthetic) daily rows; missing days are None."""
+    series = analytics.daily_series(db, plant, today - timedelta(days=7), today)
+    kwh = {date.fromisoformat(it["date"]): it["generation_kwh"] for it in series["items"]}
+    days = [today - timedelta(days=k) for k in range(7, -1, -1)]
+    out = [(d, kwh.get(d)) for d in days]
+    if today_kwh is not None:
+        out[-1] = (today, today_kwh)
+    return out
+
+
 def collect(db: Session, plant: Plant, now: datetime | None = None) -> Snapshot:
     tz = ZoneInfo(plant.timezone or "UTC")
     now_local = (now or datetime.now(UTC)).astimezone(tz)
@@ -268,18 +428,24 @@ def collect(db: Session, plant: Plant, now: datetime | None = None) -> Snapshot:
             snap.stale, snap.asleep = False, True
 
     day = analytics.intraday(db, plant, today)
-    for r in day["readings"]:
-        if r["power_w"] is None:
-            continue
-        t = datetime.fromisoformat(r["ts"]).astimezone(tz)
-        snap.curve.append((t.hour * 60 + t.minute + t.second / 60, float(r["power_w"])))
+    snap.curve = _curve(day, tz)
     snap.curve_sources = day["sources"]
     if snap.curve:
         m, w = max(snap.curve, key=lambda p: p[1])
         snap.peak_w, snap.peak_at = w, f"{int(m) // 60:02d}:{int(m) % 60:02d}"
+    snap.yesterday_curve = _curve(analytics.intraday(db, plant, today - timedelta(days=1)), tz)
+    snap.sky = _sky(
+        db, plant, today, tz, day["weather_hourly"], range(snap.sunrise.hour, snap.sunset.hour + 1)
+    )
+    snap.week = _week(db, plant, today, snap.today_kwh)
 
     target = today if snap.predawn else today + timedelta(days=1)
     snap.forecast, snap.forecast_hidden_reason = _forecast_for(db, plant, target)
+    if snap.predawn:
+        snap.today_forecast, snap.today_forecast_hidden_reason = snap.forecast, snap.forecast_hidden_reason
+    else:
+        snap.today_forecast, snap.today_forecast_hidden_reason = _forecast_for(db, plant, today)
+    _set_pace(snap)
 
     if snap.month_kwh is not None:
         sv = analytics.savings(db, plant, today.replace(day=1), today)
@@ -297,6 +463,26 @@ def collect(db: Session, plant: Plant, now: datetime | None = None) -> Snapshot:
         snap.saved_estimated = to_date.get("estimated")
     snap.bill_status = bill_status([b for b, _ in overview["bills"]], today)
     return snap
+
+
+def _minute(t: datetime) -> float:
+    return t.hour * 60 + t.minute + t.second / 60
+
+
+def _set_pace(snap: Snapshot) -> None:
+    """Expected energy by now and the pace pill. "Now" for the expectation is the time of the latest
+    live reading (today's kWh is as of that sync), else the clock."""
+    fc = snap.today_forecast
+    if fc is None or snap.predawn or snap.sunrise is None or snap.sunset is None:
+        return
+    as_of = snap.now_local
+    if snap.last_reading_at is not None and not snap.stale and snap.last_reading_at.date() == as_of.date():
+        as_of = min(as_of, snap.last_reading_at)
+    share, snap.expected_basis = expected_share(
+        _minute(as_of), snap.yesterday_curve, _minute(snap.sunrise), _minute(snap.sunset)
+    )
+    snap.expected_by_now = fc["predicted_kwh"] * share
+    snap.pace_status = pace_status(snap.today_kwh, snap.expected_by_now, _minute(snap.now_local))
 
 
 # --------------------------------------------------------------------------- formatting
@@ -356,6 +542,35 @@ def _ink(s: str, px: int, bold: bool) -> tuple[int, int, float]:
     return box[0] - pad, box[2] - pad, advance
 
 
+def dash_runs(pts: list[tuple[float, float]], dash: float, gap: float) -> list[list[tuple[float, float]]]:
+    """The inked pieces of a dashed polyline. The dash/gap phase carries over from one segment to
+    the next, so a dense curve (a point every 5 min) still shows an even dash pattern."""
+    if len(pts) < 2:
+        return []
+    runs: list[list[tuple[float, float]]] = []
+    cur = [pts[0]]
+    on, left = True, dash
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:], strict=False):
+        seg = math.hypot(x1 - x0, y1 - y0)
+        pos = 0.0
+        while seg - pos > 1e-9:
+            step = min(left, seg - pos)
+            pos += step
+            left -= step
+            p = (x0 + (x1 - x0) * pos / seg, y0 + (y1 - y0) * pos / seg)
+            if on:
+                cur.append(p)
+            if left <= 1e-9:
+                if on:
+                    runs.append(cur)
+                cur = [p]
+                on = not on
+                left = dash if on else gap
+    if on and len(cur) >= 2:
+        runs.append(cur)
+    return runs
+
+
 class Canvas:
     """Draws in 1072x1448 design units, scaled to the requested size."""
 
@@ -400,6 +615,20 @@ class Canvas:
             outline=outline,
             width=max(1, round(width * self.sf)) if outline is not None else 0,
         )
+
+    def circle(self, x: float, y: float, r: float, fill=None, outline=None, width: float = 0):
+        self.d.ellipse(
+            ((x - r) * self.sx, (y - r) * self.sy, (x + r) * self.sx, (y + r) * self.sy),
+            fill=fill,
+            outline=outline,
+            width=max(1, round(width * self.sf)) if outline is not None else 0,
+        )
+
+    def dashed(self, pts: list[tuple[float, float]], dash: float, gap: float, width: float, fill=BLACK):
+        """Dashed polyline through design-unit points; the pattern runs on across the vertices."""
+        px = [(x * self.sx, y * self.sy) for x, y in pts]
+        for run in dash_runs(px, dash * self.sf, gap * self.sf):
+            self.d.line(run, fill=fill, width=max(1, round(width * self.sf)), joint="curve")
 
     def hline(self, y: float, x0: float = 48, x1: float = BASE_W - 48, width: float = 4, fill=BLACK):
         self.rect(x0, y - width / 2, x1, y + width / 2, fill=fill)
@@ -467,47 +696,58 @@ def _footer(c: Canvas, snap: Snapshot, battery: int | None, refresh: str):
         c.text(R, y, f"Next refresh {refresh}", 32, True, anchor="rs")
 
 
-def _chart(c: Canvas, snap: Snapshot, top: float, bottom: float):
-    left, right = M + 64, R - 8
-    rise = snap.sunrise.hour * 60 + snap.sunrise.minute if snap.sunrise else 360
-    sett = snap.sunset.hour * 60 + snap.sunset.minute if snap.sunset else 1110
+@dataclass
+class _ChartX:
+    left: float
+    right: float
+    x_min: int  # local minute of day
+    x_max: int
+
+    def px(self, m: float) -> float:
+        return self.left + (m - self.x_min) / (self.x_max - self.x_min) * (self.right - self.left)
+
+
+def _chart_x(snap: Snapshot) -> _ChartX:
+    rise = _minute(snap.sunrise) if snap.sunrise else 360
+    sett = _minute(snap.sunset) if snap.sunset else 1110
     x_min = min(math.floor(rise / 60), 6) * 60
     x_max = max(math.ceil(sett / 60), 19) * 60
     if snap.curve:
         x_min = min(x_min, math.floor(snap.curve[0][0] / 60) * 60)
         x_max = max(x_max, math.ceil(snap.curve[-1][0] / 60) * 60)
-    peak = max((w for _, w in snap.curve), default=0.0)
-    y_max_kw = max(math.ceil(max(peak / 1000, snap.capacity_kw or 0, 1)), 1)
+    return _ChartX(M + 64, R - 8, x_min, x_max)
 
-    def px(m: float) -> float:
-        return left + (m - x_min) / (x_max - x_min) * (right - left)
+
+def _chart(c: Canvas, snap: Snapshot, top: float, bottom: float):
+    """Today's power (grey fill + thick line) over yesterday's (dashed), y-axis scaled to the peaks."""
+    cx = _chart_x(snap)
+    left, right = cx.left, cx.right
+    yesterday = [(m, w) for m, w in snap.yesterday_curve if cx.x_min <= m <= cx.x_max]
+    y_peak = max((w for _, w in yesterday), default=None)
+    y_max_kw = chart_y_max_kw(snap.peak_w, y_peak)
 
     def py(w: float) -> float:
         return bottom - (w / 1000) / y_max_kw * (bottom - top)
 
-    step = 1 if y_max_kw <= 6 else 2
-    for k in range(step, y_max_kw + 1, step):
-        y = py(k * 1000)
+    for i in range(1, round(y_max_kw / 0.5) + 1):
+        y = py(i * 500)
         c.hline(y, left, right, width=2, fill=FAINT)
-        c.text(left - 14, y + 11, f"{k}", 30, anchor="rs")
-    c.text(left - 14, bottom + 11, "0", 30, anchor="rs")
-    c.text(left - 14, top - 18, "kW", 28, anchor="rs")
-    for h in range(x_min // 60, x_max // 60 + 1):
+        c.text(left - 14, y + 10, f"{i * 0.5:g}", 28, anchor="rs")
+    c.text(left - 14, bottom + 10, "0", 28, anchor="rs")
+    c.text(left - 14, top - 20, "kW", 26, anchor="rs")
+    for h in range(cx.x_min // 60, cx.x_max // 60 + 1):
         if h % 3 == 0:
-            x = px(h * 60)
+            x = cx.px(h * 60)
             c.rect(x - 1.5, bottom, x + 1.5, bottom + 12, fill=BLACK)
-            c.text(x, bottom + 44, f"{h:02d}:00", 30, anchor="ms")
+            c.text(x, bottom + 42, f"{h:02d}:00", 28, anchor="ms")
 
-    # never draw across a gap in the data (> 15 min without readings): missing data stays visible
-    segments: list[list[tuple[float, float]]] = []
-    last_m: float | None = None
-    for m, w in snap.curve:
-        if last_m is None or m - last_m > 15:
-            segments.append([])
-        segments[-1].append((px(m) * c.sx, py(w) * c.sy))
-        last_m = m
+    # yesterday first (underneath), then today; never across a gap in the data (> GAP_MIN)
+    for seg in curve_segments(yesterday):
+        if len(seg) >= 2:
+            c.dashed([(cx.px(m), py(w)) for m, w in seg], dash=14, gap=9, width=3.5)
     base = bottom * c.sy
-    for pts in segments:
+    for seg in curve_segments(snap.curve):
+        pts = [(cx.px(m) * c.sx, py(w) * c.sy) for m, w in seg]
         if len(pts) >= 2:
             c.d.polygon([(pts[0][0], base), *pts, (pts[-1][0], base)], fill=LIGHT)
             c.d.line(pts, fill=BLACK, width=max(2, round(6 * c.sf)), joint="curve")
@@ -518,6 +758,118 @@ def _chart(c: Canvas, snap: Snapshot, top: float, bottom: float):
     c.hline(bottom, left, right, width=4)
     if not snap.curve:
         c.text((left + right) / 2, (top + bottom) / 2 + 14, "No power readings today yet", 40, anchor="ms")
+    if yesterday:  # legend, top left inside the chart (the y-axis headroom keeps it clear of the curves)
+        x, y = left + 22, top + 34
+        c.rect(x - 10, y - 24, _legend_end(c, x), y + 5, fill=WHITE)
+        c.rect(x, y - 11, x + 50, y - 6, fill=BLACK)
+        c.text(x + 64, y, "today", 28)
+        x2 = x + 64 + c.width("today", 28) + 40
+        c.dashed([(x2, y - 8.5), (x2 + 50, y - 8.5)], dash=14, gap=9, width=3.5)
+        c.text(x2 + 64, y, "yesterday", 28)
+
+
+def _legend_end(c: Canvas, x: float) -> float:
+    """Right end of the chart legend (backing box) starting at ``x``."""
+    return x + 64 + c.width("today", 28) + 40 + 64 + c.width("yesterday", 28) + 10
+
+
+def _sun_glyph(c: Canvas, x: float, y: float, r: float, filled: bool):
+    for k in range(8):
+        a = k * math.pi / 4
+        c.d.line(
+            [
+                ((x + math.cos(a) * (r + 4)) * c.sx, (y + math.sin(a) * (r + 4)) * c.sy),
+                ((x + math.cos(a) * (r + 10)) * c.sx, (y + math.sin(a) * (r + 10)) * c.sy),
+            ],
+            fill=BLACK,
+            width=max(1, round(3 * c.sf)),
+        )
+    c.circle(x, y, r, fill=BLACK if filled else WHITE, outline=BLACK, width=3)
+
+
+def _cloud_glyph(c: Canvas, x: float, y: float, fill: int):
+    """Three bumps on a flat base, outlined: drawn black 3 units larger, then filled inside."""
+    bumps = [(-12, 2, 10), (1, -5, 13), (13, 3, 9)]
+    for grow, colour in ((3, BLACK), (0, fill)):
+        for dx, dy, r in bumps:
+            c.circle(x + dx, y + dy, r + grow, fill=colour)
+        c.rect(x - 12, y + 2, x + 13, y + 12 + grow, fill=colour)
+
+
+def sky_glyph(c: Canvas, x: float, y: float, kind: str):
+    if kind in ("sun", "sun_outline"):
+        _sun_glyph(c, x, y, 11, filled=kind == "sun")
+    elif kind == "partly":
+        _sun_glyph(c, x - 10, y - 9, 7, filled=False)
+        _cloud_glyph(c, x + 6, y + 6, WHITE)
+    else:
+        _cloud_glyph(c, x, y, LIGHT)
+
+
+def _sky_strip(c: Canvas, snap: Snapshot, y: float):
+    """One icon per daylight hour (cloud cover), centred on its hour of the chart above."""
+    cx = _chart_x(snap)
+    c.text(M, y + 10, "Sky", 28, True)
+    for hour, cloud in snap.sky:
+        m = hour * 60 + 30
+        if cx.x_min <= m <= cx.x_max:
+            sky_glyph(c, cx.px(m), y, sky_icon(cloud))
+
+
+def _week_strip(c: Canvas, snap: Snapshot, title_y: float, bars_top: float, base: float, label_y: float):
+    """The 7 previous days as black bars and today as a grey bar inside a dashed outline that
+    reaches today's forecast. Missing days keep their slot, marked "—"."""
+    if not snap.week:  # nothing collected (e.g. a hand-made snapshot): leave the strip out
+        return
+    c.text(M, title_y, "LAST 7 DAYS", 34, True)
+    avg = week_average(snap.week)
+    if avg is not None:
+        c.text(R, title_y, f"avg {fmt_kwh(avg)} kWh/day", 30, anchor="rs")
+    fc = snap.today_forecast["predicted_kwh"] if snap.today_forecast else None
+    scale = max([v for _, v in snap.week if v is not None] + ([fc] if fc else []) + [0.1])
+    n = len(snap.week)
+    slot = (R - M) / n
+    bar_w = slot * 0.76
+
+    def bar_y(v: float) -> float:
+        return base - (base - bars_top) * min(v, scale) / scale
+
+    for i, (d, v) in enumerate(snap.week):
+        mid = M + slot * (i + 0.5)
+        x0, x1 = mid - bar_w / 2, mid + bar_w / 2
+        is_today = i == n - 1
+        if is_today and fc:
+            y = bar_y(fc)
+            c.dashed([(x0, base), (x0, y), (x1, y), (x1, base)], dash=10, gap=7, width=2.5, fill=MID)
+        if v is not None:
+            y = bar_y(v)
+            if is_today:
+                c.rect(x0, y, x1, base, fill=LIGHT, outline=BLACK, width=3)
+            else:
+                c.rect(x0, y, x1, base, fill=BLACK)
+            c.text(mid, y - 10, fmt_kwh(v), 26, True, anchor="ms")
+        elif not is_today:  # today without a value yet: just the forecast outline
+            c.text(mid, base - 14, "—", 30, True, anchor="ms")
+        c.text(mid, label_y, "Today" if is_today else f"{d:%a}"[:2], 28, anchor="ms")
+    c.hline(base, width=3)
+
+
+def _progress(c: Canvas, snap: Snapshot, top: float, bottom: float, label_y: float):
+    """Today's kWh against today's forecast, with a tick at the energy expected by now."""
+    fc = snap.today_forecast["predicted_kwh"]
+    span = R - M
+
+    def x_at(v: float) -> float:
+        return M + span * max(0.0, min(1.0, v / fc)) if fc > 0 else M
+
+    c.rect(M, top, R, bottom, outline=BLACK, width=3)
+    if snap.today_kwh:
+        c.rect(M, top, x_at(snap.today_kwh), bottom, fill=BLACK)
+    if snap.expected_by_now is not None:
+        x = x_at(snap.expected_by_now)
+        c.rect(x - 3, top - 13, x + 3, bottom + 13, fill=BLACK)  # sticks out: visible on the fill too
+    c.text(M, label_y, "0", 26)
+    c.text(R, label_y, f"{fmt_kwh(fc)} kWh", 26, anchor="rs")
 
 
 def _value_unit(
@@ -558,72 +910,89 @@ def _cap(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
-def _saved_split(snap: Snapshot) -> str:
-    parts = []
-    if snap.saved_measured is not None:
-        parts.append(f"{fmt_money(snap.saved_measured, snap.currency)} from bills")
-    if snap.saved_estimated:
-        parts.append(f"{fmt_money(snap.saved_estimated, snap.currency)} est.")
-    return " · ".join(parts)
-
-
 def _savings_value(snap: Snapshot) -> str:
     return fmt_money(snap.month_savings, snap.currency) if snap.month_savings is not None else "—"
 
 
+def _today_block(c: Canvas, snap: Snapshot):
+    """Today's kWh (hero, left), today's forecast and the pace (right), the progress bar below."""
+    c.text(M, 250, "TODAY SO FAR" if snap.today_is_partial else "TODAY", 36, True)
+    value = fmt_kwh(snap.today_kwh) if snap.today_kwh is not None else "—"
+    hero_right = _value_unit(c, M, 414, value, 170, "kWh", 64, missing="No data yet")
+    avail = R - hero_right - 36
+
+    def right(y: float, s: str, size: float):
+        c.text(R, y, s, c.fit(s, size, False, avail), anchor="rs")
+
+    fc = snap.today_forecast
+    if fc is None:
+        if snap.today_forecast_hidden_reason:
+            right(300, f"Forecast hidden: {snap.today_forecast_hidden_reason}", 30)
+        else:
+            right(300, "No forecast for today", 30)
+        return
+    right(298, f"Forecast today ~{fmt_kwh(fc['predicted_kwh'])} kWh", 34)
+    if snap.pace_status and snap.expected_by_now is not None:
+        c.pill(R, 372, snap.pace_status, 40, anchor_right=True)
+        right(420, f"expected ~{fmt_kwh(snap.expected_by_now)} by now", 30)
+    _progress(c, snap, 444, 478, 520)
+
+
+def _bottom_row(c: Canvas, snap: Snapshot, y: float):
+    """Tomorrow's forecast (left) and this month + savings (right), one line."""
+    c.text(M, y, "Tomorrow", 32, True)
+    x = M + c.width("Tomorrow", 32, True) + 18
+    fc = snap.forecast
+    if fc is not None:
+        x = _value_unit(c, x, y, fmt_kwh(fc["predicted_kwh"]), 50, "kWh", 30)
+    else:
+        s = "forecast hidden" if snap.forecast_hidden_reason else "no forecast yet"
+        c.text(x, y, s, 30)
+        x += c.width(s, 30)
+    month = fmt_kwh(snap.month_kwh) if snap.month_kwh is not None else "—"
+    line = f"Month {month} kWh"
+    if snap.saved_to_date is not None:
+        line += f" · saved so far {fmt_money(snap.saved_to_date, snap.currency)}"
+    elif snap.month_savings is not None:
+        line += f" · saved ~{_savings_value(snap)}"
+    elif snap.month_savings_note:
+        line += f" · {snap.month_savings_note}"
+    avail = R - x - 36
+    size = max(26.0, c.fit(line, 32, False, avail))
+    c.text(R, y, c.ellipsize(line, size, False, avail), size, anchor="rs")
+
+
 def _draw_day(c: Canvas, snap: Snapshot):
     _header(c, snap)
-    # hero: today's energy, readable across the room
-    c.text(M, 250, "TODAY SO FAR" if snap.today_is_partial else "TODAY", 40, True)
-    value = fmt_kwh(snap.today_kwh) if snap.today_kwh is not None else "—"
-    _value_unit(c, M, 462, value, 240, "kWh", 84, missing="No data for today yet")
+    _today_block(c, snap)
 
     # now + peak
-    c.text(M, 548, "NOW", 40, True)
-    x = M + c.width("NOW", 40, True) + 22
+    c.text(M, 592, "NOW", 36, True)
+    x = M + c.width("NOW", 36, True) + 20
     if snap.now_kw is not None:
-        _value_unit(c, x, 548, f"{snap.now_kw:.2f}", 84, "kW", 46)
+        _value_unit(c, x, 592, f"{snap.now_kw:.2f}", 72, "kW", 40)
     else:
-        c.text(x, 548, "Inverter asleep" if snap.asleep else "No live reading", 40)
+        c.text(x, 592, "Inverter asleep" if snap.asleep else "No live reading", 36)
     if snap.peak_w is not None:
-        c.text(R, 548, f"Peak {snap.peak_w / 1000:.2f} kW at {snap.peak_at}", 34, anchor="rs")
-    c.hline(584, width=3)
+        c.text(R, 592, f"Peak {snap.peak_w / 1000:.2f} kW at {snap.peak_at}", 32, anchor="rs")
+    c.hline(622, width=3)
 
-    _chart(c, snap, 640, 930)
-
-    # tomorrow's forecast
-    c.hline(1010, width=3)
-    val, rng = _forecast_line(snap)
-    c.text(M, 1092, "Tomorrow", 50, True)
-    _value_unit(
-        c, M + c.width("Tomorrow", 50, True) + 28, 1092, val, 80, "kWh", 44, missing="No forecast yet"
-    )
-    if val != "—":
-        rng = "Forecast · " + rng if rng else "Forecast"
-    if rng:
-        c.text(M, 1144, _cap(rng), 34)
-
-    # this month + savings (from the bills when there are any)
-    c.hline(1176, width=3)
-    c.text(M, 1226, "THIS MONTH", 34, True)
-    month = fmt_kwh(snap.month_kwh) if snap.month_kwh is not None else "—"
-    _value_unit(c, M, 1318, month, 80, "kWh", 44)
-    if snap.saved_to_date is not None:
-        c.text(560, 1226, "SAVED SO FAR", 34, True)
-        sv = fmt_money(snap.saved_to_date, snap.currency)
-        c.text(560, 1318, sv, c.fit(sv, 80, True, R - 560), True)
-        c.text(560, 1362, c.ellipsize(_saved_split(snap), 28, False, R - 560), 28)
+    # chart; the sky strip under it when there is weather data, else the chart takes its room
+    if snap.sky:
+        _chart(c, snap, 676, 900)
+        _sky_strip(c, snap, 994)
     else:
-        c.text(560, 1226, "SAVED (ESTIMATE)", 34, True)
-        sv = _savings_value(snap)
-        c.text(560, 1318, sv, c.fit(sv, 80, True, R - 560), True)
-        if snap.month_savings_note:
-            c.text(560 + c.width(sv, 80, True) + 24, 1318, f"({snap.month_savings_note})", 32)
+        _chart(c, snap, 676, 950)
+
+    c.hline(1040, width=3)
+    _week_strip(c, snap, 1090, 1136, 1252, 1290)
+    c.hline(1306, width=3)
+    _bottom_row(c, snap, 1360)
 
 
 def _draw_night(c: Canvas, snap: Snapshot, refresh: str):
     """The calm screen, no chart (see ``calm``): two big rows, the day's generation and the total
-    generated so far, then the forecast and what comes next.
+    generated so far, then the forecast, the last 7 days and what comes next.
     """
     _header(c, snap)
     if snap.predawn:
@@ -632,26 +1001,29 @@ def _draw_night(c: Canvas, snap: Snapshot, refresh: str):
         value, partial = snap.today_kwh, snap.today_is_partial
         label = "GENERATED TODAY" if snap.night else "GENERATED TODAY SO FAR"
         fc_label = "Tomorrow's forecast"
-    c.text(M, 270, label, 44, True)
+    c.text(M, 254, label, 40, True)
     missing = "No data for yesterday" if snap.predawn else "No data for today"
-    _value_unit(c, M, 470, fmt_kwh(value) if value is not None else "—", 210, "kWh", 80, missing=missing)
+    _value_unit(c, M, 420, fmt_kwh(value) if value is not None else "—", 170, "kWh", 70, missing=missing)
     if partial and snap.stale and snap.night:
-        c.text(R, 270, "Final value not synced yet", 34, anchor="rs")
+        c.text(R, 254, "Final value not synced yet", 32, anchor="rs")
 
-    c.hline(530, width=3)
+    c.hline(470, width=3)
     since = f"Since {snap.data_since.day} {snap.data_since:%b %Y}" if snap.data_since else ""
-    c.text(M, 600, "TOTAL GENERATED", 44, True)
+    c.text(M, 534, "TOTAL GENERATED", 40, True)
     if since:
-        c.text(R, 600, since, 36, anchor="rs")
+        c.text(R, 534, since, 34, anchor="rs")
     total = fmt_kwh(snap.lifetime_kwh) if snap.lifetime_kwh is not None else "—"
-    _value_unit(c, M, 800, total, 210, "kWh", 80)
-    c.hline(860, width=3)
+    _value_unit(c, M, 700, total, 170, "kWh", 70)
+    c.hline(748, width=3)
 
-    c.text(M, 930, fc_label, 40, True)
+    c.text(M, 818, fc_label, 38, True)
     val, rng = _forecast_line(snap)
-    _value_unit(c, M + c.width(fc_label, 40, True) + 28, 930, val, 80, "kWh", 44, missing="None yet")
+    _value_unit(c, M + c.width(fc_label, 38, True) + 26, 818, val, 72, "kWh", 40, missing="None yet")
     if rng:
-        c.text(M, 984, _cap(rng), 36)
+        c.text(M, 866, _cap(rng), 32)
+
+    c.hline(900, width=3)
+    _week_strip(c, snap, 950, 994, 1102, 1138)
 
     month = fmt_kwh(snap.month_kwh) if snap.month_kwh is not None else "—"
     line = f"This month {month} kWh"
@@ -661,18 +1033,18 @@ def _draw_night(c: Canvas, snap: Snapshot, refresh: str):
         line += f" · saved {_savings_value(snap)} (est.)"
     elif snap.month_savings_note:
         line += f" · savings: {snap.month_savings_note}"
-    c.text(M, 1090, c.ellipsize(line, 40, False, R - M), 40)
+    c.text(M, 1204, c.ellipsize(line, 36, False, R - M), 36)
 
     # electricity bill: a reminder when the month's bill is missing, a tick when it is in
     if snap.bill_status and not snap.offline:
         kind, text = snap.bill_status
         if kind == "ok":
-            c.text(M, 1180, f"✓ {text}", 38)
+            c.text(M, 1268, f"✓ {text}", 34)
         else:
-            c.pill(M, 1180, f"Reminder: {text}" if kind == "due" else text, 36)
+            c.pill(M, 1268, f"Reminder: {text}" if kind == "due" else text, 34)
 
     if not snap.offline and _refresh_is_far(snap.now_local, refresh):
-        c.text(BASE_W / 2, 1300, f"Next update {refresh}", 56, True, anchor="ms")
+        c.text(BASE_W / 2, 1346, f"Next update {refresh}", 50, True, anchor="ms")
 
 
 def _draw_empty(c: Canvas, snap: Snapshot):
