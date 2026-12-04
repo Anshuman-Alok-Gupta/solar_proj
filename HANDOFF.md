@@ -55,7 +55,8 @@ First login: `ADMIN_EMAIL` / `ADMIN_PASSWORD`. Then Settings → create/update t
 | `SEMS_ACCOUNT`, `SEMS_PASSWORD` | for live data | normal SEMS/SEMS+ app credentials (server-side only) |
 | `SEMS_STATION_ID` | optional | only for multi-station accounts |
 | `SEMS_SYNC_ENABLED`, `SEMS_SYNC_INTERVAL_SECONDS` | optional | scheduled polling; the interval is the step inside the sync window (default 900 s, floor 300 s) |
-| `WEATHER_SYNC_ENABLED`, `WEATHER_SYNC_INTERVAL_SECONDS` | optional | scheduled Open-Meteo sync, step inside the sync window (default 10800 s = 3 h) |
+| `WEATHER_SYNC_ENABLED`, `WEATHER_SYNC_INTERVAL_SECONDS` | optional | scheduled Open-Meteo sync, step inside the weather day window (default 3600 s = hourly) |
+| `WEATHER_DAY_START`, `WEATHER_DAY_END` | optional | daytime weather window (default 06:00–19:00); only times that are also SEMS times run, straight after SEMS in the same job; plus `SYNC_EVENING_TIME` |
 | `SYNC_TIMEZONE`, `SYNC_DAY_START`, `SYNC_DAY_END`, `SYNC_EVENING_TIME` | optional | when the SEMS + weather syncs run (default Asia/Kolkata, 06:00–19:30 plus 20:45; empty evening time = none); see §8 "Neon usage" |
 | `LLM_PROVIDER` | for AI | `openai_compatible` (default) \| `anthropic` \| `none` |
 | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | for AI | any OpenAI-compatible endpoint. Examples: Groq `https://api.groq.com/openai/v1` + `llama-3.3-70b-versatile`; OpenRouter `https://openrouter.ai/api/v1` + a `:free` model; Gemini `https://generativelanguage.googleapis.com/v1beta/openai` + `gemini-2.0-flash`; Ollama `http://localhost:11434/v1` + `llama3.1` (no key) |
@@ -138,7 +139,7 @@ Latest local run (2026-11-12): see the bottom of this file.
 * **Keep-awake** is live: cron-job.org → `GET /api/health` every 10 min (verified in Render logs).
   `/api/health` never touches the database; `/api/health/db` runs `SELECT 1` (for people only).
 * **SEMS polling** runs on Render (`SEMS_SYNC_ENABLED=true`): every 15 min 06:00–19:30 IST plus 20:45,
-  weather every 3 h plus 20:45 (see "Neon usage" below). After a restart a sync runs ~90 s later only if
+  weather hourly 06:00–19:00 straight after the :00 SEMS sync, plus 20:45 (see "Neon usage" below). After a restart a sync runs ~90 s later only if
   a scheduled run was missed (the last successful one is older than the most recent scheduled time).
 * **Memory:** full training + SHAP peaks at ~360 MB of the 512 MB; `MALLOC_ARENA_MAX=2` limits glibc fragmentation.
 
@@ -162,9 +163,12 @@ Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README
 
 * **API.** `GET /api/kindle/dashboard.png` with header `X-Device-Token` (never a query param); optional
   `w`, `h` (200–2400, default 1072×1448), `rotate` (0/90/180/270, clockwise), `plant_id` (must match the
-  token's plant), headers `X-Battery` (footer) and `X-Next-Refresh` (HH:MM). Returns an 8-bit grayscale PNG
-  snapped to the 16 e-ink grey levels, `Cache-Control: no-store`, `X-Cache: hit|miss`. Missing/unknown token
-  → 401, revoked → 403. Updates `kindle_devices.last_seen_at`.
+  token's plant), `page` = `today` (default) | `week` | `savings` | `health`, `layout=offline` (calm copy,
+  always Today), headers `X-Battery` (footer) and `X-Next-Refresh` (HH:MM). Returns an 8-bit grayscale PNG
+  snapped to the 16 e-ink grey levels, `Cache-Control: no-store`, `X-Cache: hit|miss`, `X-Page` and
+  `X-Screen: pages|calm` (calm = night / no live data / offline copy / no data: one screen, every `page`
+  returns it and the Kindle ignores taps). Missing/unknown token → 401, revoked → 403. Updates
+  `kindle_devices.last_seen_at`.
 * **Tokens.** Owner/editor only (`PlantEditorDep`): `POST /api/plants/{id}/kindle/devices` `{"name": ...}`
   returns the raw `kd_...` token once (SHA-256 stored, migration `0006`), `GET` lists, `DELETE /{device_id}`
   revokes. A token opens nothing else: it is not a JWT, so every other route returns 401.
@@ -180,9 +184,34 @@ Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README
   still dark (`inverter_asleep`: the inverter is offline at night and SEMS keeps its last timestamp) and not shown as "now"; synthetic rows are
   excluded by the analytics services and forecasts whose model was trained on synthetic data are hidden.
   Fonts: DejaVu Sans (bundled under `app/assets/fonts`, licence file alongside).
-* **Cache.** In-process, 5 min, keyed by plant + size + rotation + battery + next-refresh, max 32 entries
-  (~40 KB each). Auth runs before the cache, so revoking is immediate.
-* **Sample render without a database** (made-up values; these are the committed `kindle-v2-*.png`):
+* **Touch pages** `app/services/kindle_pages.py` (collected only for the page asked for; all share the header
+  and a footer with battery, 4 page dots, "Next HH:MM" and faint ‹ › edge arrows):
+  * **Week:** last 30 full days (`analytics.daily_frame`, real rows only), best / lowest, trend = % change of
+    the last 7 vs the first 7 days' mean; THIS WEEK (Mon → now, today so far) vs SAME TIME LAST WEEK (the same
+    weekdays + last week's same weekday × the share of its `intraday` energy made by the time of the latest
+    reading); BY MONTH from `analytics.monthly_series` (current month grey "so far"; a month that starts
+    part-way at `installation_date`, else the first data day, is marked * with a footnote).
+  * **Savings:** only `bills.bills_overview` numbers (no new money maths): `summary.to_date` measured + the
+    labelled estimate for unbilled days, the latest bill's analysis (without solar / paid / saved, bought vs
+    sold units, solar meter, banked units), NEXT BILL from `bill_status()` with the expected reading date
+    (`next_bill()`), this month's kWh. Without bills: this month's tariff estimate, labelled "(ESTIMATE)".
+  * **Health:** performance check = kWh per kWh/m² of `weather_daily.gti_sum_wh_m2` over the last 30 days on
+    clear-ish days (irradiance ≥ 80 % of the best within ±3 days and ≥ 60 % of the window's best; cloudy days
+    are left out). Baseline = the clear days among the first 14 days of the window, or the 14 days after the
+    latest panel cleaning when it falls inside the window (a cleaning resets the baseline); recent = the last
+    7 clear days after the baseline; > 15 % lower index → "Check: output falling faster than the season" with
+    a 3-line explanation and the actual vs "season only" chart (baseline kWh × clear-sky irradiance envelope).
+    Fewer than 3 clear days on either side → no verdict, said in words. Status rows: inverter (live / asleep /
+    no data), SEMS and weather sync (latest `sync_logs` row), forecast model (active `model_versions` row:
+    retrained time, test MAE; trained on demo data → "Demo data"), open anomalies, panels cleaned.
+* **Panel-cleaning log.** Table `panel_cleanings` (migration `0007`, one row per plant and day):
+  `GET /api/plants/{id}/panel-cleanings` (any member), `POST` `{"cleaned_on"?: date, "note"?: str}` (owner /
+  editor; default today, no future dates; the same day again updates the note), `DELETE /{cleaning_id}`.
+  Web app: Settings → "Panel cleaning" card.
+* **Cache.** In-process, 5 min, keyed by plant + size + rotation + battery + next-refresh + layout + page,
+  max 32 entries (~40 KB each). Auth runs before the cache, so revoking is immediate.
+* **Sample render without a database** (made-up values; these are the committed `kindle-v2-*.png` and
+  `kindle-page-*.png`):
   `cd backend; uv run python scripts/render_kindle_mock.py ..\docs\screenshots`.
 * **Sample render** from a local copy of the data (read-only, refuses non-local DBs):
   `cd backend; uv run python scripts/render_kindle_sample.py $env:TEMP\kindle.png --at 2026-11-12T12:45 --name "Home rooftop" --battery 87`
@@ -193,9 +222,20 @@ Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README
   `/mnt/us/solar/config`, screensaver off, UI stopped (`STOP_UI=1`), refresh at :02 and :32 06:02–19:32 IST +
   21:02 (two minutes after the backend's syncs, so it shares their database wake-up), `curl -m 120` with 4 tries, atomic `mv`, FBInk full refresh every 6th update, after each good update an offline copy
   (`?layout=offline`, saved as `offline.png`) that is shown instead of an error when an update fails, log rotated at 64 KB,
-  pid file against double starts. Touches are ignored (`TOUCH_TO_EXIT=0` default, dedicated wall display);
-  the off switch is revoking the token from the laptop (`kindle/remote_stop.ps1`): the next scheduled fetch gets
-  403 and the loop runs `stop_dashboard.sh`. `kindle/new_token.ps1` creates a token and writes `E:\solar\config`. The Kindle runs on a USB power supply, so it is not suspended between updates.
+  pid file against double starts. **Touch pages** (`TOUCH_PAGES=1`): each scheduled refresh downloads Today
+  (4 tries) and, when `X-Screen: pages`, Week / Savings / Health once each into `/mnt/us/solar/pages/`
+  (atomic) in the same wake-up; Today is shown with a full flash. `kindle/touchd/touchd.c` (static ARMv7,
+  built with `zig cc -target arm-linux-musleabihf`, `kindle/touchd/build.sh`; source and binary committed)
+  finds the touchscreen in `/proc/bus/input/devices`, grabs it (EVIOCGRAB, so a running UI never sees the
+  taps), blocks in `read()` and prints `tap X Y` (screen px; swipes > 40 px, presses > 800 ms and
+  multi-touch ignored) and `idle` 120 s after the last tap. The touch loop maps taps to zones: left / right
+  22 % → previous / next page (wraps, fast refresh, full every 6th flip), header (top 13 %) → refresh now
+  (≤ 1 per 60 s), `idle` → back to Today; calm screen → all taps ignored. Shared state in
+  `/mnt/us/solar/state/` with `mkdir` locks. There is no touch-to-exit (the old `TOUCH_TO_EXIT` is ignored
+  and logged); the off switch is revoking the token from the laptop (`kindle/remote_stop.ps1`): the next
+  scheduled fetch (or a header refresh) gets 403 and the loop runs `stop_dashboard.sh`, which also kills
+  touchd. Tests: `kindle/touchd/test_touchd.py` (recorded input events) and `kindle/test_dashboard.sh`
+  (dash dry run with stubs and a fake touchd), both in CI. `kindle/new_token.ps1` creates a token and writes `E:\solar\config`. The Kindle runs on a USB power supply, so it is not suspended between updates.
 
 ### Neon usage (free plan: 100 CU-hours per project per month)
 
@@ -220,9 +260,10 @@ never slept. Causes:
 | What | When | Notes |
 |---|---|---|
 | SEMS sync (incremental + curve backfill) | every 15 min 06:00–19:30, and 20:45 | `SEMS_SYNC_INTERVAL_SECONDS`, `SYNC_DAY_START`/`SYNC_DAY_END`, `SYNC_EVENING_TIME` |
-| Weather sync | 06:00, 09:00, 12:00, 15:00, 18:00, 20:45 | on SEMS slots, so it runs in the same wake-up |
+| Weather sync | hourly 06:00–19:00, and 20:45 | straight after the :00 SEMS sync in the same job (`WEATHER_DAY_START`/`WEATHER_DAY_END`, `WEATHER_SYNC_INTERVAL_SECONDS`); never on its own |
 | Nightly ML | 21:00 | retrain, forecasts, anomalies |
-| Kindle | :02 and :32 06:02–19:32, and 21:02 | inside the wake-up of the :00/:30 sync or of nightly ML |
+| Kindle | :02 and :32 06:02–19:32, and 21:02 | inside the wake-up of the :00/:30 sync or of nightly ML; by day 4 page requests in a row (Today, Week, Savings, Health), at night only Today |
+| Kindle header tap ("refresh now") | when someone taps it | ≤ 1 per 60 s; wakes the database if it was asleep |
 | People using the website / API | whenever | each visit keeps it awake ≥ 5 min |
 | Backend start (deploy) | on deploy | `alembic upgrade` + admin bootstrap; a missed sync runs ~90 s later |
 | `/api/health/db` | only when someone opens it | never point a monitor at it |
@@ -237,13 +278,18 @@ a lock, so they share one wake-up.
 | Item | Per day |
 |---|---|
 | 28 day slots at :00/:30 (sync ~1 min, Kindle at :02, then 5 min idle) | 28 × 7 min = 196 min |
+| Hourly weather: 9 more weather runs at :00 than the old 3-hourly plan, ~30 s each inside the SEMS wake-up | ~5 min |
+| Kindle pages: Week / Savings / Health right after Today, ~20 s more activity per day slot | 28 × 0.3 min ≈ 9 min |
 | 27 day slots at :15/:45 (sync only) | 27 × 6 min = 162 min |
 | 20:45 SEMS + weather | ~7 min |
 | 21:00 nightly ML (training on Render free is slow; Kindle at 21:02 inside it) | ~15 min |
 | Website use (assumption) | ~30 min |
-| **Total** | **~410 min ≈ 6.8 h** |
+| **Total** | **~425 min ≈ 7.1 h** |
 
-6.8 h × 31 days ≈ 212 h × 0.25 CU ≈ **53 CU-hours a month**, about half the allowance. The database
+7.1 h × 31 days ≈ 220 h × 0.25 CU ≈ **55 CU-hours a month** (was ~53 before hourly weather and the touch
+pages), about half the allowance. The forward weather forecast is still fetched at most every 2 h
+(`WEATHER_FORECAST_MIN_INTERVAL_SECONDS=7200`, ~168 stored rows per issue), so hourly runs mostly refresh the
+observed hours and do not grow storage much. The database
 sleeps ~21:15–06:00 and ~9 of every 15 minutes during the day. If it is still tight, a 30-min SEMS step
 (`SEMS_SYNC_INTERVAL_SECONDS=1800`) halves the day slots: ≈ 4.5 h/day ≈ 35 CU-hours.
 

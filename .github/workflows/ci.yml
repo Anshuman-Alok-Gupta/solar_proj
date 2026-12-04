@@ -57,3 +57,13 @@ jobs:
       - run: npm run build
         env:
           NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
+
+  kindle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y dash
+      - run: dash -n kindle/solar_dashboard.sh && dash -n kindle/stop_dashboard.sh
+      - run: sh kindle/touchd/build.sh host
+      - run: python3 kindle/touchd/test_touchd.py
+      - run: sh kindle/test_dashboard.sh

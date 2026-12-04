@@ -444,6 +444,13 @@ export interface BillParseResult { fields: BillFields; warnings: string[]; exist
 
 // ---------------------------------------------------------------- endpoint helpers
 
+export interface PanelCleaning {
+  id: number;
+  cleaned_on: string;
+  note: string | null;
+  created_at: string;
+}
+
 export const endpoints = {
   login: (email: string, password: string) => api<{ access_token: string }>("/auth/login", { body: { email, password } }),
   me: () => api<User>("/auth/me"),
@@ -502,6 +509,10 @@ export const endpoints = {
   revokeInvite: (id: number, inviteId: number) => api<void>(`/plants/${id}/invitations/${inviteId}`, { method: "DELETE" }),
   setMemberRole: (id: number, userId: number, role: Member["role"]) => api<{ role: string }>(`/plants/${id}/members/${userId}`, { method: "PATCH", body: { role } }),
   removeMember: (id: number, userId: number) => api<void>(`/plants/${id}/members/${userId}`, { method: "DELETE" }),
+  panelCleanings: (id: number) => api<{ plant_id: number; items: PanelCleaning[] }>(`/plants/${id}/panel-cleanings`),
+  logPanelCleaning: (id: number, cleaned_on?: string, note?: string) =>
+    api<PanelCleaning>(`/plants/${id}/panel-cleanings`, { body: { cleaned_on: cleaned_on || undefined, note: note || undefined } }),
+  deletePanelCleaning: (id: number, cleaningId: number) => api<void>(`/plants/${id}/panel-cleanings/${cleaningId}`, { method: "DELETE" }),
   invitation: (token: string) => api<InvitationInfo>(`/invitations/${encodeURIComponent(token)}`),
   acceptInvitation: (token: string, password: string, full_name?: string) => api<{ access_token: string }>(`/invitations/${encodeURIComponent(token)}/accept`, { body: { password, full_name } }),
   changePassword: (current_password: string, new_password: string) => api<void>("/auth/change-password", { body: { current_password, new_password } }),

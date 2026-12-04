@@ -7,13 +7,24 @@ tomorrow's forecast, this month and savings, and the Kindle's battery (alerts st
 Anomaly Centre). After sunset it switches to a calm night screen: generated today and total generated
 so far as two big rows, tomorrow's forecast, the last 7 days, this month and the next update time.
 
+By day the screen has **four touch pages**: tap the right edge for the next page, the left edge for the
+previous one (Today → Week → Savings → Health → Today), tap the header to refresh now. See
+[Touch pages](#touch-pages).
+
+| Today | Week | Savings | Health |
+|---|---|---|---|
+| ![today](../docs/screenshots/kindle-page-today.png) | ![week](../docs/screenshots/kindle-page-week.png) | ![savings](../docs/screenshots/kindle-page-savings.png) | ![health](../docs/screenshots/kindle-page-health.png) |
+
+(More samples: `kindle-page-health-normal.png` (output normal for the weather) and
+`kindle-page-savings-nobills.png` (before the first bill) in `docs/screenshots/`.)
+
 | Day (12:20) | Morning (07:45) | Cloudy (13:10) | Night |
 |---|---|---|---|
 | ![day](../docs/screenshots/kindle-v2-day.png) | ![morning](../docs/screenshots/kindle-v2-morning.png) | ![cloudy](../docs/screenshots/kindle-v2-cloudy.png) | ![night](../docs/screenshots/kindle-v2-night.png) |
 
 (Samples drawn from made-up values without a database: `cd backend; uv run python
-scripts/render_kindle_mock.py ../docs/screenshots`. The pace, chart scale and sky icons are computed by
-the renderer from those values. `scripts/render_kindle_sample.py` renders from a local copy of the real
+scripts/render_kindle_mock.py ../docs/screenshots`. The pace, chart scale, sky icons, week maths, bill
+reminder and performance check are computed by the renderer from those values. `scripts/render_kindle_sample.py` renders from a local copy of the real
 data instead.)
 
 ### What the day screen shows
@@ -49,7 +60,8 @@ data instead.)
   at 21:02, then nothing until 06:02. That is two minutes after the backend's SEMS syncs (and nightly
   ML at 21:00), so each request shares the database wake-up the sync caused (Neon free scales to zero). Each request retries 4 times with backoff (20/40/80/160 s) and
   a 120 s timeout, because Render's free tier needs about a minute to wake up.
-* Every 6th update is a full flashing refresh to clear ghosting.
+* Every scheduled update is a full flashing refresh (clears ghosting); page flips are fast, with a full
+  one every 6th flip.
 * **Savings** use your electricity bills: "Saved so far" is the web Overview's figure, measured from the
   uploaded bills plus the tariff estimate for days no bill covers yet (since the last meter reading).
   Without any bill it falls back to this month's tariff estimate ("SAVED (ESTIMATE)").
@@ -64,13 +76,60 @@ data instead.)
     saves an offline copy (`solar/offline.png`, marked "Not connected · showing the last data" and
     "Data from HH:MM"), and shows that copy when an update fails, until a later update works.
 * While it runs, the Kindle UI is stopped (clean screen, less battery) and the screensaver is
-  disabled. It is meant as a dedicated wall display: **touches are ignored** (so placing or brushing
-  the Kindle never closes it). It is stopped from the laptop instead, see [Stop it](#stop-it).
+  disabled. It is a locked wall display: **no touch ever leaves the dashboard** or brings back the
+  Kindle UI (taps only flip pages or refresh). It is stopped from the laptop instead, see
+  [Stop it](#stop-it).
 
-Tested so far: both scripts pass `dash -n` (an ash-family shell like BusyBox), contain no bashisms, and
-were run end to end under `dash` with stubbed `fbink`/`lipc-*`/`gasgauge-info` and real `curl` against
-a local backend: fetch, atomic write, full refresh on the first draw, double-tap protection, bad token,
-missing config, stop, and leaving by itself once its token is revoked. **Not yet run on the Kindle itself**: the parts that only exist on the device
+## Touch pages
+
+| Where | What it does |
+|---|---|
+| Left 22 % of the width (below the header, above the bottom row) | previous page |
+| Right 22 % | next page (after Health comes Today again) |
+| Header (top 13 %, full width) | refresh now: downloads all pages again, at most once per 60 s (more taps are ignored) |
+| Anywhere else, swipes, long presses (> 0.8 s), two fingers | nothing |
+
+* **Pages.** Today (the day screen above), **Week** (last 30 days, best / lowest / trend, this week vs
+  the same time last week, kWh by month), **Savings** (saved so far from your bills plus the labelled
+  estimate for days not billed yet, the last bill, the next-bill reminder, this month's kWh) and
+  **Health** (performance check and the status of inverter, syncs, forecast model, alerts and the last
+  panel cleaning). The dots in the footer show which page is up; faint ‹ › mark the tap edges.
+* **No extra requests.** At each scheduled update the Kindle downloads Today and then, in the same
+  wake-up of the server and the database, the other three pages into `solar/pages/`. A flip only shows
+  the saved picture (instant, no Wi-Fi). Only a header tap downloads outside the schedule.
+* **Back to Today** 2 minutes after the last tap, and after every scheduled update.
+* **Night, no live data or offline:** one calm screen without page dots; all taps are ignored.
+* **Health → "Check: output falling faster than the season"** compares kWh per unit of sunshine on the
+  clear days of the last 30 days with the start of that window. Log panel cleanings in the web app
+  (Settings → Panel cleaning): the check then compares with the days after the latest cleaning.
+* Taps are read by `touchd` (a 50 KB static ARM program, source `touchd/touchd.c`, rebuilt with
+  `sh kindle/touchd/build.sh` and Zig). It only prints taps; the shell loop decides what they do.
+
+### Calibration
+
+touchd scales the panel's raw coordinates with the ranges the touch driver reports, so on a Paperwhite 3
+in portrait nothing needs setting. If taps land on the wrong side (another Kindle model, a landscape
+mount, a mirrored panel):
+
+1. Put `TOUCH_DEBUG=1` in `solar\config`, start the dashboard, and tap the **top-left** and then the
+   **bottom-right** corner once each.
+2. Stop it, connect USB and look at `solar\log.txt`: the lines `tap X Y` should read about `tap 0 0`
+   and `tap 1071 1447` (screen pixels, portrait). The device it picked is on the `touchd: reading ...` line.
+3. Fix with `TOUCH_ROTATE=90|180|270` (panel turned clockwise against the screen) and/or
+   `TOUCH_MIRROR_X=1` / `TOUCH_MIRROR_Y=1`, and remove `TOUCH_DEBUG`. `ROTATE` (how the picture is
+   mounted) is applied after this automatically, so the zones follow the picture. A different
+   input device can be forced with `TOUCH_DEVICE=/dev/input/eventN`.
+
+`TOUCH_PAGES=0` turns the pages off (Today only, touches ignored, touchd not started).
+
+Tested so far: both scripts pass `dash -n` (an ash-family shell like BusyBox) and contain no bashisms.
+`sh kindle/test_dashboard.sh` runs them under `dash` with stubbed `fbink`/`curl`/`lipc-*`/`gasgauge-info`
+and a fake touchd that replays taps: zones, wrap-around, missing pages, the full refresh every 6th flip,
+the 60 s refresh limit, back to Today, ignored taps on the calm screen, a landscape `ROTATE=90`, all four
+pages fetched in one go, the revoked-token stop and `stop_dashboard.sh` ending touchd.
+`python kindle/touchd/test_touchd.py` feeds touchd recorded input events (protocols A and B,
+single-touch, scaling, rotation, swipe, long press, two fingers, device discovery, the idle timer). Both
+run in CI. Earlier versions were also run end to end against a local backend with real `curl`. **Not yet run on the Kindle itself**: the parts that only exist on the device
 (stopping/starting `lab126_gui`, FBInk drawing) are checked on the
 first install (see Troubleshooting).
 
@@ -99,13 +158,15 @@ and a backend version that has `/api/kindle/dashboard.png` (deployed from `main`
 
    Optional settings are listed in [`config.example`](config.example).
 
-3. **Copy the two scriptlets** into the Kindle's `documents` folder:
+3. **Copy the two scriptlets** into the Kindle's `documents` folder, and the touch reader into `solar`:
 
    ```powershell
    Copy-Item kindle\solar_dashboard.sh, kindle\stop_dashboard.sh E:\documents\
+   Copy-Item kindle\touchd\touchd E:\solar\touchd
    ```
 
-   They must keep LF line endings (the repo's `.gitattributes` makes sure of that on checkout).
+   The scripts must keep LF line endings (the repo's `.gitattributes` makes sure of that on checkout).
+   Without `solar\touchd` the dashboard still runs, Today only (the log says "touch pages off").
 
 4. **Eject** the Kindle in Windows, unplug it, turn **Wi-Fi on**, and tap **Solar Dashboard** in the
    library. "Solar Dashboard starting..." appears, the UI goes away after a few seconds and the
@@ -113,7 +174,8 @@ and a backend version that has `/api/kindle/dashboard.png` (deployed from `main`
 
 ## Stop it
 
-Touches are ignored, and the Kindle asks the server for nothing beyond its normal refreshes.
+No touch stops it (taps only flip pages or refresh), and the Kindle asks the server for nothing beyond
+its normal refreshes and header taps.
 
 * **From the laptop (the off switch):**
 
@@ -122,16 +184,17 @@ Touches are ignored, and the Kindle asks the server for nothing beyond its norma
   ```
 
   It signs in, revokes the Kindle's device token and tells you when the Kindle will notice: at its
-  next scheduled refresh (within 30 min during the day; after 21:02 not before 06:02) the server
+  next scheduled refresh (or the next header tap) (within 30 min during the day; after 21:02 not before 06:02) the server
   answers `403`, and the Kindle leaves the dashboard by itself. The screensaver comes back and the
   normal Kindle screen returns after a loading screen of ~30-60 s.
 * **Right now, at the Kindle:** hold the power button ~40 s to restart it. The dashboard is never
   started at boot, so a restart always returns to the normal Kindle.
 * **Start again:** connect it by USB, run `new_token.ps1` (the old token stays revoked), eject and
   tap **Solar Dashboard**.
-* Prefer touch-to-exit (e.g. on a desk)? Put `TOUCH_TO_EXIT=1` in the config: the first touch then
-  runs `stop_dashboard.sh`. With `STOP_UI=0` the library stays underneath and the **Stop Dashboard**
-  scriptlet can be tapped.
+* There is no touch-to-exit setting (an old `TOUCH_TO_EXIT` line is ignored and logged). While touch
+  pages run, touchd holds the touchscreen for itself, so even with `STOP_UI=0` taps never reach the
+  library underneath. `stop_dashboard.sh` (run by the revoke, or the **Stop Dashboard** scriptlet when
+  the UI is back) also ends touchd.
 
 ## Troubleshooting
 
@@ -146,7 +209,10 @@ The log is `solar\log.txt` on the USB drive (`/mnt/us/solar/log.txt`, rotated at
 | "No live data since HH:MM" | The backend has no fresh inverter reading in daylight (inverter off, SEMS polling stopped). Not a Kindle problem. |
 | The UI does not stop / the clock bar draws over the dashboard | The UI job name differs on this firmware. Run `initctl list` (SSH/KUAL) and adapt `ui_stop` in `solar_dashboard.sh`, or set `STOP_UI=0`. |
 | `sh: ...\r: not found` in the log | A script has Windows line endings. Re-copy from a fresh checkout. |
-| Ghosting | Lower `FULL_REFRESH_EVERY` (e.g. 3). |
+| Ghosting | Lower `FULL_REFRESH_EVERY` (e.g. 3: a full refresh every 3rd page flip). |
+| Taps do nothing | At night / without live data there is one screen and taps are ignored. By day: check `log.txt` for "touch pages on" (else copy `solar\touchd`) and calibrate (see [Calibration](#calibration)). |
+| Taps flip the wrong way / refresh instead of flipping | Calibrate: `TOUCH_DEBUG=1`, tap the corners, read the `tap X Y` lines (see [Calibration](#calibration)). |
+| "touchd keeps stopping" in the log | touchd cannot open the touchscreen: the log line before it says why; set `TOUCH_DEVICE`. |
 | Picture rotated / wrong size | `ROTATE` (degrees clockwise) and `WIDTH`/`HEIGHT` are passed to the server, e.g. a landscape mount: `WIDTH=1448`, `HEIGHT=1072`, `ROTATE=90`. |
 
 ## Power

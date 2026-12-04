@@ -1,3 +1,5 @@
 # Shell scripts run on Linux (Render, the Kindle's BusyBox sh): CRLF breaks them
 *.sh text eol=lf
 kindle/** text eol=lf
+# touchd is a prebuilt ARM binary: never convert it
+kindle/touchd/touchd binary

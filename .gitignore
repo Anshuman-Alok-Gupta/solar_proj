@@ -36,3 +36,8 @@ Thumbs.db
 
 # --- ML training scratch output ---
 catboost_info/
+
+# touchd build output (the ARM binary kindle/touchd/touchd itself is committed)
+kindle/touchd/touchd-host
+kindle/touchd/touchd-host.exe
+kindle/touchd/.zig-cache/

@@ -3,8 +3,11 @@
     uv run python scripts/render_kindle_mock.py ../docs/screenshots
 
 Writes kindle-v2-day.png (12:20, on track), kindle-v2-morning.png (07:45, too early for a pace),
-kindle-v2-cloudy.png (13:10, behind, clouds) and kindle-v2-night.png (21:05). Every number is
-invented: the pace, chart scale and sky icons are computed by the renderer from these inputs.
+kindle-v2-cloudy.png (13:10, behind, clouds), kindle-v2-night.png (21:05) and the touch pages
+kindle-page-today/week/savings/health.png, kindle-page-health-normal.png and
+kindle-page-savings-nobills.png. Every number is invented: the pace, chart scale, sky icons, week
+maths, next-bill wording and the performance check are computed by the renderer's own functions
+from these inputs (the money figures of the savings page come straight from the inputs).
 """
 
 from __future__ import annotations
@@ -14,8 +17,10 @@ import math
 import random
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from app.services import kindle_pages as kp
 from app.services import kindle_render as kr
 
 TZ = ZoneInfo("Asia/Kolkata")
@@ -135,7 +140,98 @@ def main() -> int:
         path = args.out_dir / f"kindle-v2-{name}.png"
         path.write_bytes(kr.to_png(img))
         print(f"wrote {path} (today {kwh} kWh, pace {snap.pace_status}, expected {snap.expected_by_now})")
+        if name == "day":
+            _pages(snap, full, args.out_dir)
     return 0
+
+
+def _month_days(dust: float, seed: int) -> list[tuple[date, float, float]]:
+    """30 days to yesterday: (date, kWh, tilted irradiance Wh/m2). The sun weakens ~8 % over the
+    month; ``dust`` is the extra loss by the last day; two cloudy days."""
+    rnd = random.Random(seed)
+    start = DAY - timedelta(days=30)
+    out = []
+    for i in range(30):
+        season = 1 - 0.085 * i / 29
+        gti = 6200 * season * (0.6 if i in (13, 24) else 1.0) * (1 + rnd.uniform(-0.01, 0.01))
+        kwh = 15.4 * (1 - dust * i / 29) * gti / 6200 * (1 + rnd.uniform(-0.015, 0.015))
+        out.append((start + timedelta(days=i), round(kwh, 1), gti))
+    return out
+
+
+def _pages(day: kr.Snapshot, full_curve: list, out_dir: Path) -> None:
+    def save(name: str, page: str, data) -> None:
+        day.page, day.page_data = page, data
+        (out_dir / f"kindle-page-{name}.png").write_bytes(
+            kr.to_png(kr.draw(day, battery=74, refresh="12:32"))
+        )
+        print(f"wrote kindle-page-{name}.png")
+
+    day.page, day.page_data = "today", None
+    (out_dir / "kindle-page-today.png").write_bytes(kr.to_png(kr.draw(day, battery=74, refresh="12:32")))
+
+    month = _month_days(dust=0.22, seed=5)
+    daily = {d: k for d, k, _ in month}
+    last_fri = _curve(
+        *(kr._minute(t) for t in kr.sun_times(DAY - timedelta(days=7), LAT, LON, TZ)), 1950, 1440, 9
+    )
+    compare = kp.week_compare(daily, DAY, day.today_kwh, last_fri, day.last_reading_at)
+    have = [(d, k) for d, k in daily.items()]
+    week = kp.WeekPage(
+        days=[(d, k) for d, k, _ in month],
+        best=max(have, key=lambda p: p[1]),
+        lowest=min(have, key=lambda p: p[1]),
+        trend=kp.trend_pct([k for _, k, _ in month]),
+        trend_weeks=4,
+        compare=compare,
+        months=[
+            (date(2026, 9, 1), 287.0, False),
+            (date(2026, 10, 1), 462.0, False),
+            (date(2026, 11, 1), 391.0, False),
+            (date(2026, 12, 1), 39.0, True),
+        ],  # fmt: skip
+        install_month=date(2026, 9, 1),
+        install_note="* Sep from 12 Sep (install)",
+    )
+    save("week", "week", week)
+
+    oct_bill = SimpleNamespace(
+        bill_month=date(2026, 10, 1), bill_date=date(2026, 10, 20), reading_to=date(2026, 10, 14)
+    )
+    kind, title, detail = kp.next_bill([oct_bill], DAY)
+    savings = kp.SavingsPage(
+        measured=4547.0, measured_bills=1, estimated=1346.0, estimated_days=50, month_kwh=39.0,
+        last_bill={"from": date(2026, 9, 19), "to": date(2026, 10, 14), "without": 4992.0, "paid": 445.0,
+                   "saved": 4547.0, "bought": 170.0, "sold": 302.0, "solar_meter": 456.0, "solar_from": "bill",
+                   "banked": 202.0},
+        next_kind=kind, next_title=title, next_detail=detail,
+    )  # fmt: skip
+    save("savings", "savings", savings)
+    kind, title, detail = kp.next_bill([], DAY)
+    save("savings-nobills", "savings", kp.SavingsPage(month_estimate=312.0, month_kwh=39.0,
+         next_kind=kind, next_title=title, next_detail=detail))  # fmt: skip
+
+    def rows(cleaned: str, ago: str) -> list:
+        return [
+            kp.StatusRow("Inverter", "Live", "ok", "last reading 12:15"),
+            kp.StatusRow("SEMS sync", "OK", "ok", "12:15 · every 15 min, daytime"),
+            kp.StatusRow("Weather", "OK", "ok", "12:00 · every 1 h, daytime"),
+            kp.StatusRow("Forecast model", "OK", "ok", "retrained 3 Dec 21:00 · ±0.7 kWh"),
+            kp.StatusRow("Alerts", "None", "plain", "no open anomalies"),
+            kp.StatusRow("Panels cleaned", cleaned, "plain", ago),
+        ]
+
+    save(
+        "health",
+        "health",
+        kp.HealthPage(kp.performance_check(month), rows("—", "log it in the web app"), True),
+    )
+    clean = _month_days(dust=0.0, seed=6)
+    save(
+        "health-normal",
+        "health",
+        kp.HealthPage(kp.performance_check(clean), rows("2 Nov", "32 days ago"), True),
+    )
 
 
 if __name__ == "__main__":
