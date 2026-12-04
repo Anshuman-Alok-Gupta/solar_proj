@@ -169,7 +169,8 @@ Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README
   returns the raw `kd_...` token once (SHA-256 stored, migration `0006`), `GET` lists, `DELETE /{device_id}`
   revokes. A token opens nothing else: it is not a JWT, so every other route returns 401.
 * **Renderer** `app/services/kindle_render.py`: `collect()` reads `analytics.summary` / `intraday` / `savings`
-  (this month), `bills.bills_overview` ("Saved so far" = `summary.to_date`: bills measured + estimate for unbilled
+  (this month), `intraday` for yesterday (dashed curve, "expected by now"), `daily_series` (LAST 7 DAYS), the
+  hourly cloud cover for today (sky strip; observed, else the latest forecast per hour), `bills.bills_overview` ("Saved so far" = `summary.to_date`: bills measured + estimate for unbilled
   days; `bill_status()` reminds when the bill due a month after the latest bill date is missing) and the latest
   stored forecast (anomalies are not shown on the Kindle); `draw()` lays out the day screen,
   the night screen (after sunset or before sunrise, NOAA sunrise/sunset from the plant's lat/lon: generated
@@ -181,8 +182,10 @@ Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README
   Fonts: DejaVu Sans (bundled under `app/assets/fonts`, licence file alongside).
 * **Cache.** In-process, 5 min, keyed by plant + size + rotation + battery + next-refresh, max 32 entries
   (~40 KB each). Auth runs before the cache, so revoking is immediate.
-* **Sample render** for layout checks (read-only, refuses non-local DBs):
-  `cd backend; uv run python scripts/render_kindle_sample.py ..\docs\screenshots\kindle-dashboard.png --at 2026-11-12T12:45 --name "Home rooftop" --battery 87`
+* **Sample render without a database** (made-up values; these are the committed `kindle-v2-*.png`):
+  `cd backend; uv run python scripts/render_kindle_mock.py ..\docs\screenshots`.
+* **Sample render** from a local copy of the data (read-only, refuses non-local DBs):
+  `cd backend; uv run python scripts/render_kindle_sample.py $env:TEMP\kindle.png --at 2026-11-12T12:45 --name "Home rooftop" --battery 87`
   (`--at` pins the clock so a past day of a local copy looks live; `--name` keeps personal names out of
   committed images).
 * **Kindle side** (`kindle/`): `solar_dashboard.sh` (scriptlet; starts a `setsid`/`nohup` loop and exits),
@@ -269,7 +272,7 @@ See `PROJECT_STATUS.md` → "Incomplete / next priorities".
 | Check | Result |
 |---|---|
 | `uv run ruff check .` (backend) | All checks passed |
-| `uv run pytest -q` (backend, PostgreSQL 18, `solar_test` DB) | **112 passed** in ~106 s (2026-11-30, incl. scheduler + health tests) |
+| `uv run pytest -q` (backend, PostgreSQL 18, `solar_test` DB) | **126 passed** in ~130 s (2026-12-04, incl. Kindle v2 tests) |
 | Kindle scripts (2026-11-28) | `dash -n` clean; end-to-end loop under `dash` with stubbed `fbink`/`lipc` against a local backend; not yet run on the device |
 | `npx tsc --noEmit` (frontend) | clean |
 | `npm run lint` (frontend) | 0 errors, 1 intentional warning (hard redirect on 401) |

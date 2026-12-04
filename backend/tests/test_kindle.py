@@ -596,8 +596,10 @@ def test_savings_come_from_uploaded_bills(client, auth, plant, db, texts):
     texts.clear()
     kindle_render.draw(snap, refresh="12:15")
     money = kindle_render.fmt_money(to_date["total"], "INR")
-    assert "SAVED SO FAR" in texts and money in texts and "SAVED (ESTIMATE)" not in texts
-    assert any("from bills" in t for t in texts)
+    # day screen: one bottom line "Month X kWh · saved so far ₹Y" (may be ellipsized, never the estimate)
+    bottom = [t for t in texts if t.startswith("Month ")]
+    assert bottom and "saved so far ₹" in bottom[0] and "~" not in bottom[0]
+    assert money in bottom[0] or bottom[0].endswith("…")
 
     # calm screen: saved so far in the month line, and the bill status line
     snap.night = True
@@ -607,3 +609,287 @@ def test_savings_come_from_uploaded_bills(client, auth, plant, db, texts):
     kind, text = snap.bill_status
     expected = f"✓ {text}" if kind == "ok" else f"Reminder: {text}"
     assert expected in texts
+
+
+# --------------------------------------------------------------------------- v2 day screen: pace, chart, sky, week
+
+
+def _flat_day(start_h: float = 7, end_h: float = 17, w: float = 1000.0, step: int = 5):
+    return [(float(m), w) for m in range(int(start_h * 60), int(end_h * 60) + 1, step)]
+
+
+def test_expected_by_now_from_yesterday_or_a_clear_sky_day():
+    rise, sett = 7 * 60.0, 17 * 60.0
+    flat = _flat_day()
+    # yesterday's shape: a flat day is half done at noon
+    share, basis = kindle_render.expected_share(12 * 60, flat, rise, sett)
+    assert basis == "yesterday" and share == pytest.approx(0.5, abs=0.01)
+    assert kindle_render.curve_energy_kwh(flat) == pytest.approx(10.0, abs=0.01)
+    assert kindle_render.curve_energy_kwh(flat, until=9 * 60) == pytest.approx(2.0, abs=0.01)
+
+    # no yesterday: share of a sine-shaped day between today's sunrise and sunset
+    share, basis = kindle_render.expected_share(12 * 60, [], rise, sett)
+    assert basis == "clear-sky" and share == pytest.approx(0.5)
+    third = rise + (sett - rise) / 3
+    assert kindle_render.expected_share(third, [], rise, sett)[0] == pytest.approx(0.25)
+    assert kindle_render.clear_sky_share(6 * 60, rise, sett) == 0.0
+    assert kindle_render.clear_sky_share(18 * 60, rise, sett) == 1.0
+
+    # unusable yesterdays fall back to the clear-sky shape
+    stopped_at_noon = [p for p in flat if p[0] <= 12 * 60]
+    holed = [p for p in flat if not 10 * 60 < p[0] < 12 * 60]
+    tiny = _flat_day(w=20.0)
+    for curve in (stopped_at_noon, holed, tiny):
+        assert kindle_render.expected_share(12 * 60, curve, rise, sett)[1] == "clear-sky"
+    # a gap is never integrated across
+    assert kindle_render.curve_energy_kwh(holed) == pytest.approx(8.0, abs=0.01)
+
+
+def _freeze(monkeypatch, at: datetime) -> None:
+    """Pin "now" for the analytics + renderer pipeline (freshness is judged on the real clock)."""
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+    monkeypatch.setattr(kindle_render.analytics, "datetime", Frozen)
+    monkeypatch.setattr(kindle_render, "datetime", Frozen)
+
+
+def _add_readings(db, pid, day, curve):
+    from app.db.models import DataSource, EnergyReading
+
+    base = datetime.combine(day, datetime.min.time(), tzinfo=IST)
+    for m, w in curve:
+        db.add(
+            EnergyReading(
+                plant_id=pid,
+                ts=(base + timedelta(minutes=m)).astimezone(UTC),
+                power_w=w,
+                source=DataSource.SEMS_API,
+            )
+        )
+
+
+def _today_row(db, pid, day, kwh):
+    from app.db.models import DataSource
+    from app.services.energy_store import upsert_daily_energy
+
+    upsert_daily_energy(
+        db,
+        [
+            {
+                "plant_id": pid,
+                "date": day,
+                "generation_kwh": kwh,
+                "source": DataSource.SEMS_API,
+                "is_complete": False,
+            }
+        ],
+    )
+
+
+def test_collect_expected_by_now_and_pace(db, plant, texts, monkeypatch):
+    from app.db.models import Forecast
+
+    pid = plant["id"]
+    today = datetime.now(IST).date()
+    noon = datetime.combine(today, datetime.min.time(), tzinfo=IST).replace(hour=12)
+    _add_readings(db, pid, today - timedelta(days=1), _flat_day(7, 17, 1000.0))
+    _add_readings(db, pid, today, [p for p in _flat_day(7, 17, 1100.0) if p[0] <= 12 * 60])
+    _today_row(db, pid, today, 5.5)
+    db.add(Forecast(plant_id=pid, target_date=today, predicted_kwh=10.0, weather_input_kind="forecast"))
+    db.commit()
+    p = _plant_row(db, pid)
+
+    _freeze(monkeypatch, noon)
+    snap = kindle_render.collect(db, p, noon)
+    assert snap.today_forecast["predicted_kwh"] == 10.0 and snap.expected_basis == "yesterday"
+    assert snap.expected_by_now == pytest.approx(5.0, abs=0.05) and snap.pace_status == "On track"
+    assert [round(m) for m, _ in snap.yesterday_curve[:2]] == [420, 425]
+    texts.clear()
+    kindle_render.draw(snap)
+    assert "Forecast today ~10.0 kWh" in texts and "On track" in texts and "expected ~5.0 by now" in texts
+    assert "yesterday" in texts and "today" in texts  # chart legend
+
+    # 07:45: the bar is shown, but no pill and no "expected" line yet
+    morning = noon.replace(hour=7, minute=45)
+    _freeze(monkeypatch, morning)
+    snap = kindle_render.collect(db, p, morning)
+    assert snap.pace_status is None
+    texts.clear()
+    kindle_render.draw(snap)
+    assert "Forecast today ~10.0 kWh" in texts
+    assert not any(t in ("On track", "Ahead", "Behind") or t.startswith("expected") for t in texts)
+
+
+def test_pace_thresholds_and_the_0830_rule():
+    pace = kindle_render.pace_status
+    at = 12 * 60
+    assert pace(5.0, 5.0, at) == "On track"
+    assert pace(5.5, 5.0, at) == "On track" and pace(4.5, 5.0, at) == "On track"  # ±10 % inclusive
+    assert pace(5.51, 5.0, at) == "Ahead" and pace(4.49, 5.0, at) == "Behind"
+    assert pace(1.0, 1.0, 8 * 60 + 29) is None and pace(1.0, 1.0, 8 * 60 + 30) == "On track"
+    assert pace(0.1, 0.49, at) is None and pace(0.1, 0.5, at) == "Behind"
+    assert pace(None, 5.0, at) is None and pace(5.0, None, at) is None
+
+
+def test_chart_y_axis_scales_to_the_peaks_not_the_capacity(texts):
+    y = kindle_render.chart_y_max_kw
+    assert y(1960, 1900) == 2.5  # 1.96 kW x 1.25 = 2.45 -> 2.5
+    assert y(1600, None) == 2.0 and y(1000, 1300) == 2.0  # yesterday's higher peak counts too
+    assert y(None, None) == 1.0 and y(300, None) == 1.0  # at least 1 kW
+    assert y(4000, 5000) == 6.5
+
+    now = datetime(2026, 12, 4, 12, 20, tzinfo=IST)
+    rise, sett = kindle_render.sun_times(now.date(), 18.5, 73.8, IST)
+    curve = [(m, 1900.0) for m, _ in _flat_day(8, 12)]
+    snap = kindle_render.Snapshot(
+        plant_name="P", now_local=now, has_data=True, sunrise=rise, sunset=sett, capacity_kw=5.0,
+        curve=curve, peak_w=1900.0, peak_at="12:00", reading_age_min=5,
+    )  # fmt: skip
+    texts.clear()
+    kindle_render.draw(snap)
+    assert "2.5" in texts and "0.5" in texts and "3" not in texts and "5" not in texts
+
+
+def test_dash_pattern_runs_on_across_vertices():
+    # a horizontal line with a vertex every 5 px, dash 14 / gap 9
+    pts = [(float(x), 0.0) for x in range(0, 231, 5)]
+    runs = kindle_render.dash_runs(pts, 14, 9)
+    assert len(runs) == 10  # 230 px / 23 px per period
+    assert all(r[-1][0] - r[0][0] == pytest.approx(14) for r in runs)
+    assert all(b[0][0] - a[-1][0] == pytest.approx(9) for a, b in zip(runs, runs[1:], strict=False))
+    assert kindle_render.dash_runs([(0.0, 0.0)], 14, 9) == []
+
+
+def test_sky_icon_choice():
+    icon = kindle_render.sky_icon
+    assert [icon(v) for v in (0, 9.9, 10, 29.9, 30, 69.9, 70, 100)] == [
+        "sun", "sun", "sun_outline", "sun_outline", "partly", "partly", "cloud", "cloud",
+    ]  # fmt: skip
+
+
+def test_sky_uses_observed_then_the_latest_forecast(db, plant, texts, monkeypatch):
+    from app.db.models import WeatherHourly, WeatherKind
+
+    pid = plant["id"]
+    seed_days(db, pid, n=3)
+    today = datetime.now(IST).date()
+    _add_readings(db, pid, today, [p for p in _flat_day(7, 17) if p[0] <= 12 * 60])
+    _today_row(db, pid, today, 4.0)
+    base = datetime.combine(today, datetime.min.time(), tzinfo=IST)
+    old, new = datetime.now(UTC) - timedelta(hours=6), datetime.now(UTC) - timedelta(hours=1)
+    for h in range(0, 24):
+        ts = (base + timedelta(hours=h)).astimezone(UTC)
+        db.add(
+            WeatherHourly(
+                plant_id=pid, ts=ts, kind=WeatherKind.FORECAST, issued_at=old, source="t", cloud_cover=95
+            )
+        )
+        if h != 14:  # the newer issue has no row for 14:00: the older one fills it
+            db.add(
+                WeatherHourly(
+                    plant_id=pid, ts=ts, kind=WeatherKind.FORECAST, issued_at=new, source="t", cloud_cover=50
+                )
+            )
+        if h < 10:
+            db.add(WeatherHourly(plant_id=pid, ts=ts, kind=WeatherKind.OBSERVED, source="t", cloud_cover=5))
+    db.commit()
+    noon = base.replace(hour=12)
+    _freeze(monkeypatch, noon)
+    snap = kindle_render.collect(db, _plant_row(db, pid), noon)
+    sky = dict(snap.sky)
+    assert min(sky) == snap.sunrise.hour and max(sky) == snap.sunset.hour  # daylight hours only
+    assert sky[9] == 5 and sky[10] == 50 and sky[14] == 95
+    texts.clear()
+    kindle_render.draw(snap)
+    assert "Sky" in texts
+
+
+def test_week_strip_with_missing_days(db, plant, texts):
+    from app.db.models import DataSource
+    from app.services.energy_store import upsert_daily_energy
+
+    pid = plant["id"]
+    today = datetime.now(IST).date()
+    rows = [
+        {"plant_id": pid, "date": today - timedelta(days=k), "generation_kwh": 10.0 + k, "source": DataSource.SEMS_API,
+         "is_complete": True}
+        for k in (7, 6, 4, 2, 1)
+    ]  # fmt: skip
+    rows.append(
+        {"plant_id": pid, "date": today - timedelta(days=3), "generation_kwh": 99.9,
+         "source": DataSource.SYNTHETIC, "is_complete": True}
+    )  # fmt: skip
+    upsert_daily_energy(db, rows)
+    db.commit()
+    noon = datetime.combine(today, datetime.min.time(), tzinfo=IST).replace(hour=12)
+    snap = kindle_render.collect(db, _plant_row(db, pid), noon)
+    assert [d for d, _ in snap.week] == [today - timedelta(days=k) for k in range(7, -1, -1)]
+    vals = [v for _, v in snap.week]
+    assert vals == [17.0, 16.0, None, 14.0, None, 12.0, 11.0, None]  # day 5 missing, day 3 synthetic
+    assert kindle_render.week_average(snap.week) == pytest.approx(14.0)
+    texts.clear()
+    kindle_render.draw(snap)
+    assert "LAST 7 DAYS" in texts and "avg 14.0 kWh/day" in texts and "Today" in texts
+    assert texts.count("—") == 2 and "99.9" not in texts
+    assert kindle_render.week_average([(today, None)]) is None
+
+
+def test_day_screen_without_forecast_weather_or_yesterday(db, plant, texts, monkeypatch):
+    from app.db.models import Forecast, ModelVersion
+
+    pid = plant["id"]
+    today = datetime.now(IST).date()
+    _add_readings(db, pid, today, [p for p in _flat_day(7, 17) if p[0] <= 12 * 60])
+    _today_row(db, pid, today, 4.0)
+    db.commit()
+    p = _plant_row(db, pid)
+    noon = datetime.combine(today, datetime.min.time(), tzinfo=IST).replace(hour=12)
+    _freeze(monkeypatch, noon)
+
+    snap = kindle_render.collect(db, p, noon)
+    assert snap.today_forecast is None and snap.sky == [] and snap.yesterday_curve == []
+    assert snap.expected_by_now is None and snap.pace_status is None
+    texts.clear()
+    png = kindle_render.to_png(kindle_render.draw(snap))
+    assert Image.open(io.BytesIO(png)).size == (1072, 1448)
+    assert "No forecast for today" in texts and not any(t.startswith("Forecast today") for t in texts)
+    assert "Sky" not in texts and "yesterday" not in texts and "0" in texts
+    assert "LAST 7 DAYS" in texts and any(t.startswith("Month ") for t in texts)
+    assert "no forecast yet" in texts  # tomorrow
+
+    # a forecast for today from a model trained on demo data is hidden: no bar, no pace
+    mv = ModelVersion(plant_id=pid, algorithm="rf", version_tag="t", data_sources=["synthetic"])
+    db.add(mv)
+    db.flush()
+    db.add(
+        Forecast(
+            plant_id=pid,
+            model_version_id=mv.id,
+            target_date=today,
+            predicted_kwh=9,
+            weather_input_kind="forecast",
+        )
+    )
+    db.commit()
+    snap = kindle_render.collect(db, p, noon)
+    assert snap.today_forecast is None and snap.pace_status is None
+    texts.clear()
+    kindle_render.draw(snap)
+    assert "Forecast hidden: model trained on demo data" in texts and "9.0" not in texts
+
+
+def test_night_screen_has_the_week_strip(db, plant, texts):
+    pid = plant["id"]
+    seed_days(db, pid, n=10)
+    _seed_today(db, pid, reading_age_min=3)
+    evening = datetime.combine(datetime.now(IST).date(), datetime.min.time(), tzinfo=IST).replace(hour=21)
+    snap = kindle_render.collect(db, _plant_row(db, pid), evening)
+    assert snap.night and len(snap.week) == 8 and all(v is not None for _, v in snap.week)
+    texts.clear()
+    kindle_render.draw(snap)
+    assert "LAST 7 DAYS" in texts and "Today" in texts and "TOTAL GENERATED" in texts
+    assert "Next update 06:00" in texts
