@@ -43,7 +43,7 @@ Next.js 16 (TS, Tailwind, shadcn/ui, Recharts)  ──JWT──▶  FastAPI + SQ
                                                              └─ any OpenAI-compatible LLM (or Anthropic)
 ```
 
-Kindle e-ink dashboard: [`kindle/README.md`](kindle/README.md) (samples: `docs/screenshots/kindle-v2-*.png`).
+Kindle e-ink dashboard with four touch pages: [`kindle/README.md`](kindle/README.md) (samples: `docs/screenshots/kindle-v2-*.png`, `docs/screenshots/kindle-page-*.png`).
 
 Full description and decision log: `docs/architecture.md`. ML methodology and results: `docs/experiments.md`.
 

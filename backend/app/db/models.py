@@ -628,3 +628,19 @@ class KindleDevice(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     plant: Mapped[Plant] = relationship()
+
+
+class PanelCleaning(Base):
+    """A day the panels were cleaned (logged by an owner/editor). The Kindle health page compares
+    output against the days since the latest cleaning."""
+
+    __tablename__ = "panel_cleanings"
+    __table_args__ = (UniqueConstraint("plant_id", "cleaned_on", name="uq_panel_cleaning_day"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    plant_id: Mapped[int] = mapped_column(
+        ForeignKey("plants.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    cleaned_on: Mapped[date] = mapped_column(Date, nullable=False)
+    note: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

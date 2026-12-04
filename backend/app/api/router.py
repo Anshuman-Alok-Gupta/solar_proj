@@ -9,6 +9,7 @@ from app.api.routes import (
     bills,
     ingestion,
     kindle,
+    maintenance,
     ml,
     plants,
     reports,
@@ -32,3 +33,4 @@ api_router.include_router(ai.router)
 api_router.include_router(sharing.router)
 api_router.include_router(bills.router)
 api_router.include_router(kindle.router)
+api_router.include_router(maintenance.router)

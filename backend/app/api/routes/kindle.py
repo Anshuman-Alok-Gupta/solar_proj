@@ -110,6 +110,11 @@ def dashboard_png(
     layout: str = Query(
         "auto", pattern="^(auto|offline)$", description="offline = calm copy the Kindle shows when offline"
     ),
+    page: str = Query(
+        "today",
+        pattern="^(today|week|savings|health)$",
+        description="touch page; the calm screen (night, no live data) has no pages and ignores this",
+    ),
 ) -> Response:
     if rotate not in (0, 90, 180, 270):
         raise HTTPException(422, "rotate must be 0, 90, 180 or 270")
@@ -121,12 +126,16 @@ def dashboard_png(
 
     battery = _battery(x_battery)
     refresh = x_next_refresh.strip() if x_next_refresh and _HHMM.match(x_next_refresh.strip()) else None
-    key = (device.plant_id, w, h, rotate, battery, refresh, layout)
-    png = kindle_render.png_cache.get(key)
+    if layout == "offline":
+        page = "today"
+    key = (device.plant_id, w, h, rotate, battery, refresh, layout, page)
+    hit = kindle_render.png_cache.get(key)
     cache = "hit"
-    if png is None:
+    if hit is not None:
+        png, screen = hit
+    else:
         cache = "miss"
-        png = kindle_render.render_dashboard(
+        png, screen = kindle_render.render_dashboard(
             db,
             device.plant,
             width=w,
@@ -135,6 +144,9 @@ def dashboard_png(
             battery=battery,
             refresh=refresh,
             layout=layout,
+            page=page,
         )
-        kindle_render.png_cache.put(key, png)
-    return Response(png, media_type="image/png", headers={"Cache-Control": "no-store", "X-Cache": cache})
+        kindle_render.png_cache.put(key, (png, screen))
+    # X-Screen tells the Kindle whether the touch pages apply ("pages") or one calm screen ("calm")
+    headers = {"Cache-Control": "no-store", "X-Cache": cache, "X-Screen": screen, "X-Page": page}
+    return Response(png, media_type="image/png", headers=headers)

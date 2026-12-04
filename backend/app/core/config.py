@@ -41,8 +41,12 @@ class Settings(BaseSettings):
 
     # Weather
     weather_sync_enabled: bool = True
-    # Step between scheduled weather runs inside the daytime window
-    weather_sync_interval_seconds: int = 10800
+    # Step between scheduled weather runs inside the weather window below (hourly by default).
+    # Daytime weather runs are chained to SEMS: they only happen at times SEMS also runs and go
+    # straight after it in the same job, so they share the database wake-up of that sync.
+    weather_sync_interval_seconds: int = 3600
+    weather_day_start: str = "06:00"
+    weather_day_end: str = "19:00"
     # Skip the forward-forecast request when the stored forecast is newer than this.
     # Observed weather still syncs every run; manual syncs in between reuse the stored forecast.
     weather_forecast_min_interval_seconds: int = 7200
@@ -98,7 +102,9 @@ class Settings(BaseSettings):
         # Never hammer the unofficial SEMS API (or wake the database) more often than every 5 min.
         return max(v, 300)
 
-    @field_validator("sync_day_start", "sync_day_end", "sync_evening_time")
+    @field_validator(
+        "sync_day_start", "sync_day_end", "sync_evening_time", "weather_day_start", "weather_day_end"
+    )
     @classmethod
     def _hhmm(cls, v: str, info) -> str:
         v = v.strip()
@@ -116,6 +122,8 @@ class Settings(BaseSettings):
     def _window_order(self) -> Settings:
         if self.sync_day_end < self.sync_day_start:  # zero-padded HH:MM compares correctly
             raise ValueError("sync_day_end must not be before sync_day_start")
+        if self.weather_day_end < self.weather_day_start:
+            raise ValueError("weather_day_end must not be before weather_day_start")
         return self
 
     @field_validator("model_dir", "upload_dir", mode="before")

@@ -3,8 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { AccountCard, inviteLink } from "@/components/settings/account-sharing";
+import { PanelCleaningCard } from "@/components/settings/panel-cleaning";
 import { EmptyState, ErrorState, SourceBadge } from "@/components/state";
-import { endpoints } from "@/lib/api";
+import { type Plant, endpoints } from "@/lib/api";
 
 describe("state components", () => {
   it("ErrorState announces the error and retries", async () => {
@@ -49,5 +50,27 @@ describe("sharing & account", () => {
     await user.type(screen.getByLabelText("Confirm new password"), "new-password-1");
     await user.click(screen.getByRole("button", { name: "Change password" }));
     expect(change).toHaveBeenCalledWith("old-password", "new-password-1");
+  });
+});
+
+describe("panel cleaning log", () => {
+  const plant = { id: 7, name: "Roof", access_role: "owner" } as unknown as Plant;
+
+  it("logs a cleaning (empty date = today) and lists the log", async () => {
+    vi.spyOn(endpoints, "panelCleanings").mockResolvedValue({ plant_id: 7, items: [{ id: 1, cleaned_on: "2026-11-02", note: "washed", created_at: "" }] });
+    const log = vi.spyOn(endpoints, "logPanelCleaning").mockResolvedValue({ id: 2, cleaned_on: "2026-12-04", note: null, created_at: "" });
+    const user = userEvent.setup();
+    render(<PanelCleaningCard plant={plant} />);
+    expect(await screen.findByText("2 Nov")).toBeInTheDocument();
+    expect(screen.getByText("washed")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /log panel cleaning/i }));
+    expect(log).toHaveBeenCalledWith(7, "", "");
+  });
+
+  it("is read-only for viewers", async () => {
+    vi.spyOn(endpoints, "panelCleanings").mockResolvedValue({ plant_id: 7, items: [] });
+    render(<PanelCleaningCard plant={{ ...plant, access_role: "viewer" } as Plant} />);
+    expect(await screen.findByText("No cleaning logged yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /log panel cleaning/i })).not.toBeInTheDocument();
   });
 });

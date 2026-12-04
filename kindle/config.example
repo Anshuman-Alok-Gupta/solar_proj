@@ -11,7 +11,19 @@ DEVICE_TOKEN=kd_paste-the-token-from-the-api-here
 #ROTATE=0
 # 1 = stop the Kindle UI while the dashboard runs (clean screen, less battery); 0 = draw over it
 #STOP_UI=1
-# 1 = touching the screen leaves the dashboard; 0 = touches are ignored (dedicated wall display)
-#TOUCH_TO_EXIT=0
-# a full (flashing) refresh every Nth update clears e-ink ghosting
+# Touch pages: tap the left/right edge to flip Today / Week / Savings / Health, tap the header to
+# refresh now (needs solar/touchd). 0 = Today only, touches ignored. No setting lets a touch exit.
+#TOUCH_PAGES=1
+# back to Today this many seconds after the last tap
+#PAGE_TIMEOUT=120
+# a header tap refreshes at most once per this many seconds
+#REFRESH_MIN_GAP=60
+# every Nth page flip is a full (flashing) refresh to clear e-ink ghosting (scheduled updates always are)
 #FULL_REFRESH_EVERY=6
+# FBInk waveform for page flips (empty = FBInk's default partial refresh), e.g. GL16 or REAGL
+#FAST_WAVEFORM=
+# Touch calibration (see README): panel rotation clockwise 0/90/180/270, mirror axes, log every tap
+#TOUCH_ROTATE=0
+#TOUCH_MIRROR_X=0
+#TOUCH_MIRROR_Y=0
+#TOUCH_DEBUG=0

@@ -56,6 +56,9 @@ PACE_TOLERANCE = 0.10
 # Power curves are never drawn across a gap longer than this (minutes): missing data stays visible
 GAP_MIN = 15
 
+# Touch pages, in tap order (the Kindle flips with the left/right edges and wraps around)
+PAGES = ("today", "week", "savings", "health")
+
 # e-ink palette (multiples of 17 = exact 16-level greys)
 BLACK, DARK, MID, LIGHT, FAINT, WHITE = 0, 68, 136, 187, 221, 255
 
@@ -110,6 +113,8 @@ class Snapshot:
     yesterday_curve: list[tuple[float, float]] = field(default_factory=list)  # (local minute, W)
     sky: list[tuple[int, float]] = field(default_factory=list)  # (local hour, cloud cover %)
     week: list[tuple[date, float | None]] = field(default_factory=list)  # 7 previous days + today
+    page: str = "today"  # one of PAGES
+    page_data: Any = None  # the Week / Savings / Health page's data (kindle_pages)
 
 
 def sun_times(day: date, lat: float, lon: float, tz: ZoneInfo) -> tuple[datetime, datetime] | None:
@@ -391,7 +396,12 @@ def _week(db: Session, plant: Plant, today: date, today_kwh: float | None) -> li
     return out
 
 
-def collect(db: Session, plant: Plant, now: datetime | None = None) -> Snapshot:
+def collect(db: Session, plant: Plant, now: datetime | None = None, page: str = "today") -> Snapshot:
+    """Everything one screen needs. The header data (and whether the calm screen is due) is always
+    read; the rest only for the page asked for, so each of the Kindle's four page requests stays
+    small. When the calm screen is due every page gets it (it has no other pages)."""
+    if page not in PAGES:
+        raise ValueError(f"unknown page {page!r}")
     tz = ZoneInfo(plant.timezone or "UTC")
     now_local = (now or datetime.now(UTC)).astimezone(tz)
     s = analytics.summary(db, plant, live_threshold_minutes=STALE_AFTER_MIN)
@@ -426,6 +436,13 @@ def collect(db: Session, plant: Plant, now: datetime | None = None) -> Snapshot:
             snap.last_reading_at, now_local, snap.sunrise, snap.sunset, prev_sunset
         ):
             snap.stale, snap.asleep = False, True
+
+    snap.page = page
+    if page != "today" and snap.has_data and not calm(snap):
+        from app.services import kindle_pages
+
+        snap.page_data = kindle_pages.collect_page(db, plant, snap, page)
+        return snap
 
     day = analytics.intraday(db, plant, today)
     snap.curve = _curve(day, tz)
@@ -694,6 +711,29 @@ def _footer(c: Canvas, snap: Snapshot, battery: int | None, refresh: str):
             c.text(M, y, f"Kindle battery {battery}%", 32)
     if not (snap.has_data and calm(snap)):
         c.text(R, y, f"Next refresh {refresh}", 32, True, anchor="rs")
+
+
+def _page_footer(c: Canvas, snap: Snapshot, battery: int | None, refresh: str):
+    """Paged screens: battery left, one dot per page (current filled) centred, next refresh right,
+    and faint arrows at the middle of the left/right edges (the tap zones for previous / next)."""
+    y = 1428
+    c.hline(1382, width=3)
+    if battery is not None:
+        if battery <= 15:
+            c.pill(M, y, f"Battery {battery}% · charge it", 32)
+        else:
+            c.text(M, y, f"Battery {battery}%", 32)
+    current = PAGES.index(snap.page) if snap.page in PAGES else 0
+    for i in range(len(PAGES)):
+        x = BASE_W / 2 + (i - (len(PAGES) - 1) / 2) * 44
+        if i == current:
+            c.circle(x, y - 10, 10, fill=BLACK)
+        else:
+            c.circle(x, y - 10, 9, fill=WHITE, outline=BLACK, width=3)
+    c.text(R, y, f"Next {refresh}", 32, True, anchor="rs")
+    for x0, x1 in ((26, 12), (BASE_W - 26, BASE_W - 12)):
+        pts = [(x0 * c.sx, 756 * c.sy), (x1 * c.sx, 770 * c.sy), (x0 * c.sx, 784 * c.sy)]
+        c.d.line(pts, fill=MID, width=max(2, round(5 * c.sf)), joint="curve")
 
 
 @dataclass
@@ -1069,9 +1109,23 @@ def draw(
     elif calm(snap):
         _draw_night(c, snap, refresh)
     else:
-        _draw_day(c, snap)
+        if snap.page == "today" or snap.page_data is None:
+            _draw_day(c, snap)
+        else:
+            from app.services import kindle_pages
+
+            _header(c, snap)
+            kindle_pages.draw_page(c, snap)
+        _page_footer(c, snap, battery, refresh)
+        return c.img
     _footer(c, snap, battery, refresh)
     return c.img
+
+
+def screen_kind(snap: Snapshot) -> str:
+    """ "pages" when the four touch pages apply, else "calm" (night, no live data, offline copy or
+    no data at all: one screen only, so the Kindle ignores touches)."""
+    return "pages" if snap.has_data and not calm(snap) else "calm"
 
 
 def to_png(img: Image.Image, rotate: int = 0) -> bytes:
@@ -1096,26 +1150,29 @@ def render_dashboard(
     refresh: str | None = None,
     now: datetime | None = None,
     layout: str = "auto",
-) -> bytes:
-    """``layout="offline"``: the calm screen marked as an offline copy, which the Kindle keeps and
-    shows when it cannot reach the server."""
-    snap = collect(db, plant, now)
-    snap.offline = layout == "offline"
-    return to_png(draw(snap, width, height, battery=battery, refresh=refresh), rotate)
+    page: str = "today",
+) -> tuple[bytes, str]:
+    """The PNG and the screen kind (see ``screen_kind``). ``layout="offline"``: the calm screen
+    marked as an offline copy, which the Kindle keeps and shows when it cannot reach the server
+    (always the Today data; it has no pages)."""
+    offline = layout == "offline"
+    snap = collect(db, plant, now, "today" if offline else page)
+    snap.offline = offline
+    return to_png(draw(snap, width, height, battery=battery, refresh=refresh), rotate), screen_kind(snap)
 
 
 # --------------------------------------------------------------------------- cache
 
 
 class PngCache:
-    """Tiny in-process TTL cache (Render free has 512 MB; a dashboard PNG is ~40 KB)."""
+    """Tiny in-process TTL cache (Render free has 512 MB; a dashboard PNG is ~40 KB, 4 pages each)."""
 
     def __init__(self, ttl_seconds: float = 300, max_entries: int = 32):
         self.ttl, self.max = ttl_seconds, max_entries
-        self._items: dict[tuple, tuple[float, bytes]] = {}
+        self._items: dict[tuple, tuple[float, Any]] = {}
         self._lock = threading.Lock()
 
-    def get(self, key: tuple) -> bytes | None:
+    def get(self, key: tuple) -> Any:
         with self._lock:
             hit = self._items.get(key)
             if hit is None or time.monotonic() - hit[0] > self.ttl:
@@ -1123,7 +1180,7 @@ class PngCache:
                 return None
             return hit[1]
 
-    def put(self, key: tuple, png: bytes) -> None:
+    def put(self, key: tuple, png: Any) -> None:
         with self._lock:
             now = time.monotonic()
             for k in [k for k, (t, _) in self._items.items() if now - t > self.ttl]:

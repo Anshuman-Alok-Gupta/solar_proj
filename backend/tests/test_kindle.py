@@ -303,7 +303,8 @@ def test_day_and_night_screens(db, plant, texts):
     texts.clear()
     kindle_render.draw(snap, battery=80, refresh="12:30")
     assert "TODAY SO FAR" in texts and "12.3" in texts and "21.3" in texts
-    assert "Next refresh 12:30" in texts and not any("Problem" in t or "alert" in t.lower() for t in texts)
+    assert "Next 12:30" in texts and "Battery 80%" in texts  # paged footer
+    assert not any("Problem" in t or "alert" in t.lower() for t in texts)
 
     evening = noon.replace(hour=21)
     snap = kindle_render.collect(db, p, evening)
@@ -530,7 +531,8 @@ def test_offline_copy_for_when_the_kindle_cannot_connect(client, auth, plant, db
 
     texts.clear()
     live = _png(client, token, headers={"X-Battery": "80"})
-    assert live.status_code == 200 and "Kindle battery 80%" in texts
+    # live screen: paged footer by day ("Battery 80%"), calm footer at night ("Kindle battery 80%")
+    assert live.status_code == 200 and any(t.endswith("attery 80%") for t in texts)
 
     texts.clear()
     off = _png(client, token, layout="offline", headers={"X-Battery": "80"})

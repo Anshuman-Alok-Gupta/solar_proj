@@ -3,9 +3,11 @@
 The database is Neon free: it scales to zero after 5 idle minutes and compute is billed only
 while it is awake (100 CU-hours a month). So the syncs run at fixed wall-clock times inside a
 daytime window instead of on a free-running interval: SEMS every 15 min 06:00-19:30, weather
-every 3 h, both once more at 20:45 so the day is complete before nightly ML at 21:00 (all
-Asia/Kolkata, configurable in core/config.py). Runs that share a time execute one after the
-other in one job, and all database jobs are serialised, so they share one database wake-up.
+every hour 06:00-19:00, both once more at 20:45 so the day is complete before nightly ML at 21:00
+(all Asia/Kolkata, configurable in core/config.py). Runs that share a time execute one after the
+other in one job (SEMS first), and all database jobs are serialised, so they share one database
+wake-up. Daytime weather runs are chained to SEMS: a weather time that is not also a SEMS time is
+dropped, so weather never wakes the database on its own while SEMS is scheduled.
 """
 
 from __future__ import annotations
@@ -57,9 +59,22 @@ def task_times(settings: Settings) -> dict[str, list[int]]:
     if settings.sems_sync_enabled and settings.sems_configured:
         out["sems"] = window_times(*window, settings.sems_sync_interval_seconds, settings.sync_evening_time)
     if settings.weather_sync_enabled:
-        out["weather"] = window_times(
-            *window, settings.weather_sync_interval_seconds, settings.sync_evening_time
+        weather = window_times(
+            settings.weather_day_start,
+            settings.weather_day_end,
+            settings.weather_sync_interval_seconds,
+            settings.sync_evening_time,
         )
+        if "sems" in out:  # chained: only at SEMS times, straight after it in the same job
+            dropped = [t for t in weather if t not in out["sems"]]
+            if dropped:
+                log.warning(
+                    "weather times %s are not SEMS times and are skipped (weather runs after SEMS only)",
+                    ", ".join(f"{t // 60:02d}:{t % 60:02d}" for t in dropped),
+                )
+            weather = [t for t in weather if t in out["sems"]]
+        if weather:
+            out["weather"] = weather
     return out
 
 
@@ -117,12 +132,18 @@ def describe_schedule(settings: Settings, task: str) -> str | None:
     """Human-readable schedule for the status pages, e.g. 'every 15 min 06:00-19:30 and 20:45 (Asia/Kolkata)'."""
     if task not in task_times(settings):
         return None
-    seconds = (
-        settings.sems_sync_interval_seconds if task == "sems" else settings.weather_sync_interval_seconds
-    )
+    if task == "sems":
+        seconds, start, end = (
+            settings.sems_sync_interval_seconds,
+            settings.sync_day_start,
+            settings.sync_day_end,
+        )
+    else:
+        seconds = settings.weather_sync_interval_seconds
+        start, end = settings.weather_day_start, settings.weather_day_end
     step = max(1, seconds // 60)
     every = f"{step // 60} h" if step % 60 == 0 else f"{step} min"
-    text = f"every {every} {settings.sync_day_start}–{settings.sync_day_end}"
+    text = f"every {every} {start}–{end}"
     if settings.sync_evening_time:
         text += f" and {settings.sync_evening_time}"
     return f"{text} ({settings.sync_timezone})"

@@ -50,15 +50,60 @@ def test_default_sems_times_daytime_window_plus_evening():
     assert not [t for t in hhmm if "19:30" < t < "20:45" or t < "06:00" or t > "20:45"]
 
 
-def test_default_weather_every_3h_plus_evening():
+def test_default_weather_hourly_in_daylight_plus_evening():
     assert _hhmm(sch.task_times(_settings())["weather"]) == [
-        "06:00",
-        "09:00",
-        "12:00",
-        "15:00",
-        "18:00",
+        *(f"{h:02d}:00" for h in range(6, 20)),  # 06:00 ... 19:00
         "20:45",
     ]
+
+
+def test_weather_is_chained_to_sems_and_never_runs_alone_by_day():
+    s = _settings()
+    plan = sch.sync_plan(s)
+    sems = set(sch.task_times(s)["sems"])
+    for t, tasks in plan.items():
+        if "weather" in tasks:
+            # weather only at SEMS times, right after SEMS in the same job
+            assert t in sems and tasks == ("sems", "weather"), _hhmm([t])
+    weather_day = [t for t, tasks in plan.items() if "weather" in tasks and t < parse("20:00")]
+    assert all(t % 60 == 0 for t in weather_day) and len(weather_day) == 14
+    assert not any("weather" in plan.get(t, ()) for t in range(parse("19:01"), parse("20:45")))
+    assert not any("weather" in plan.get(t, ()) for t in range(0, parse("06:00")))
+    # a weather time that is not a SEMS time is dropped instead of waking the database alone
+    odd = sch.task_times(_settings(weather_day_start="06:10", weather_sync_interval_seconds=3600))
+    assert _hhmm(odd["weather"]) == ["20:45"]
+    # without SEMS, weather keeps its own times
+    alone = sch.task_times(_settings(sems_sync_enabled=False))
+    assert len(alone["weather"]) == 15
+
+
+def test_weather_job_runs_after_sems_at_the_hour(monkeypatch):
+    calls = []
+    monkeypatch.setattr(sch, "_session_factory", lambda: _NullSession())
+    monkeypatch.setitem(sch.TASKS, "sems", lambda db: calls.append("sems"))
+    monkeypatch.setitem(sch.TASKS, "weather", lambda db: calls.append("weather"))
+    plan = sch.sync_plan(_settings())
+    for h, m, want in [
+        (11, 0, ["sems", "weather"]),
+        (11, 15, ["sems"]),
+        (19, 0, ["sems", "weather"]),
+        (19, 30, ["sems"]),
+    ]:
+        calls.clear()
+        sch.run_scheduled_sync(plan, "Asia/Kolkata", now=_ist(h, m).astimezone(UTC) + timedelta(seconds=2))
+        assert calls == want, (h, m)
+
+
+class _NullSession:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def parse(hhmm: str) -> int:
+    return sch.parse_hhmm(hhmm)
 
 
 def test_plan_runs_shared_times_together_sems_first():
@@ -85,12 +130,14 @@ def test_hours_are_configurable():
         sync_evening_time="",
         sems_sync_interval_seconds=1800,
         weather_sync_interval_seconds=7200,
+        weather_day_start="07:00",
+        weather_day_end="16:00",
     )
     t = sch.task_times(s)
     assert _hhmm(t["sems"])[0] == "07:00" and _hhmm(t["sems"])[-1] == "17:00" and len(t["sems"]) == 21
-    assert _hhmm(t["weather"]) == ["07:00", "09:00", "11:00", "13:00", "15:00", "17:00"]
+    assert _hhmm(t["weather"]) == ["07:00", "09:00", "11:00", "13:00", "15:00"]
     assert sch.describe_schedule(s, "sems") == "every 30 min 07:00–17:00 (Asia/Kolkata)"
-    assert sch.describe_schedule(_settings(), "weather") == "every 3 h 06:00–19:30 and 20:45 (Asia/Kolkata)"
+    assert sch.describe_schedule(_settings(), "weather") == "every 1 h 06:00–19:00 and 20:45 (Asia/Kolkata)"
 
 
 def test_disabled_tasks_are_not_scheduled():
@@ -107,6 +154,8 @@ def test_disabled_tasks_are_not_scheduled():
         {"sync_day_end": "25:00"},
         {"sync_evening_time": "20:61"},
         {"sync_day_start": "19:00", "sync_day_end": "06:00"},
+        {"weather_day_start": "18:00", "weather_day_end": "07:00"},
+        {"weather_day_end": "7pm"},
     ],
 )
 def test_bad_hours_rejected(kw):

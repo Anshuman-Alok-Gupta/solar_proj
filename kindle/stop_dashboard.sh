@@ -3,15 +3,16 @@
 # Author: solar_proj
 # DontUseFBInk
 #
-# Stops the Solar Dashboard loop, re-enables the screensaver and brings back the
-# normal Kindle UI. Also run automatically when the screen is touched.
+# Stops the Solar Dashboard loop, its touch reader (touchd) and any update it started,
+# re-enables the screensaver and brings back the normal Kindle UI. Run by the dashboard itself
+# when its device token is revoked; never by a touch.
 
 SOLAR_DIR=${SOLAR_DIR:-/mnt/us/solar}
 PIDFILE=$SOLAR_DIR/pids
 LOG=$SOLAR_DIR/log.txt
 
-ours() {  # the dashboard loop or its touch watcher; after a reboot old numbers may be reused
-    tr '\000' ' ' < "/proc/$1/cmdline" 2> /dev/null | grep -q -e solar_dashboard -e /dev/input
+ours() {  # the dashboard loop, its touch loop or touchd; after a reboot old numbers may be reused
+    tr '\000' ' ' < "/proc/$1/cmdline" 2> /dev/null | grep -q -e solar_dashboard -e touchd
 }
 
 if [ -f "$PIDFILE" ]; then
@@ -22,7 +23,8 @@ if [ -f "$PIDFILE" ]; then
     for p in $mine; do kill -9 "$p" 2> /dev/null; done
     rm -f "$PIDFILE"
 fi
-rm -f "$SOLAR_DIR/dashboard.tmp"
+rm -f "$SOLAR_DIR/dashboard.tmp" "$SOLAR_DIR"/pages/*.tmp
+rm -rf "$SOLAR_DIR"/state/*.lock
 lipc-set-prop com.lab126.powerd preventScreenSaver 0 > /dev/null 2>&1
 
 # Start the UI again (harmless if it is already running)
