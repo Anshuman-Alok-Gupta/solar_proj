@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AccountCard, inviteLink } from "@/components/settings/account-sharing";
 import { PanelCleaningCard } from "@/components/settings/panel-cleaning";
+import { SystemChangesCard } from "@/components/settings/system-changes";
 import { EmptyState, ErrorState, SourceBadge } from "@/components/state";
 import { type Plant, endpoints } from "@/lib/api";
 
@@ -72,5 +73,32 @@ describe("panel cleaning log", () => {
     render(<PanelCleaningCard plant={{ ...plant, access_role: "viewer" } as Plant} />);
     expect(await screen.findByText("No cleaning logged yet.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /log panel cleaning/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("system changes log", () => {
+  const plant = { id: 7, name: "Roof", access_role: "editor" } as unknown as Plant;
+
+  it("logs a change (empty date = today), needs some text, and removes one", async () => {
+    vi.spyOn(endpoints, "plantEvents").mockResolvedValue({ plant_id: 7, items: [{ id: 3, happened_on: "2026-12-07", text: "Shadow MPPT on", created_at: "" }] });
+    const log = vi.spyOn(endpoints, "logPlantEvent").mockResolvedValue({ id: 4, happened_on: "2026-12-10", text: "Firmware updated", created_at: "" });
+    const del = vi.spyOn(endpoints, "deletePlantEvent").mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    render(<SystemChangesCard plant={plant} />);
+    expect(await screen.findByText("Shadow MPPT on")).toBeInTheDocument();
+    expect(screen.getByText("7 Dec")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /log change/i })).toBeDisabled();
+    await user.type(screen.getByLabelText("What changed"), "  Firmware updated ");
+    await user.click(screen.getByRole("button", { name: /log change/i }));
+    expect(log).toHaveBeenCalledWith(7, "Firmware updated", "");
+    await user.click(screen.getByRole("button", { name: /remove "shadow mppt on"/i }));
+    expect(del).toHaveBeenCalledWith(7, 3);
+  });
+
+  it("is read-only for viewers", async () => {
+    vi.spyOn(endpoints, "plantEvents").mockResolvedValue({ plant_id: 7, items: [] });
+    render(<SystemChangesCard plant={{ ...plant, access_role: "viewer" } as Plant} />);
+    expect(await screen.findByText("No changes logged yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /log change/i })).not.toBeInTheDocument();
   });
 });

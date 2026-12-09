@@ -209,6 +209,34 @@ Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README
   `GET /api/plants/{id}/panel-cleanings` (any member), `POST` `{"cleaned_on"?: date, "note"?: str}` (owner /
   editor; default today, no future dates; the same day again updates the note), `DELETE /{cleaning_id}`.
   Web app: Settings → "Panel cleaning" card.
+* **Explore** `app/services/kindle_explore.py`, `GET /api/kindle/explore.png` (same `X-Device-Token`,
+  read-only; `w`/`h`/`rotate` as above): `view=day|month`, `date=YYYY-MM-DD` / `month=YYYY-MM`,
+  `compare=none|yesterday|cleaning|best|lastweek`, `zoom=day|morning|afternoon` (06–19 / 06–12 / 12–19),
+  `cursor=HH:MM`, `tap=X,Y` (image pixels before rotation), `from=today|week`. The server owns the layout:
+  `resolve_tap()` (Explore screen) and `resolve_page_tap()` (Today's TODAY SO FAR block
+  `kindle_render.TODAY_BLOCK_*`, Week's bars / BY MONTH rows `kindle_pages.WEEK_CHART_*` / `MONTH_ROW_*`)
+  turn a tap into the next state; dates are clamped to [first real daily row, today]. Response: PNG +
+  `X-Explore-State: view=day&date=..&compare=..&zoom=..&cursor=..` (or `view=month&month=..`; the cursor
+  snapped to the nearest reading), or `204` with `X-Explore-State: home | none`. Day data: `intraday` of the
+  day and the compare day, one `daily_frame` + `weather_daily_frame` read over ~45 days (compare candidates,
+  effects, shadow), the hourly cloud cover (`kindle_render._sky`), the latest forecast issued before the day
+  (hidden for synthetic-trained models), cleanings, `plant_events`, the latest bill's due date, and one
+  readings query over the shadow window. Shadow band: per clear-ish day (Health's `clear_days`) and hour,
+  W / clear-sky plane-of-array estimate (NOAA sun position, Meinel beam + 10 % diffuse, plant tilt /
+  azimuth); flagged when < 60 % of the 11–14 h level on ≥ 70 % of ≥ 5 days. Month: complete days of the
+  month, grey from the month's lowest to best day in 4 legend steps, notes (lowest day + daytime cloud +
+  rain; first vs last week, with a cause only when `kindle_pages.performance_check` says degraded/normal).
+  Own cache: 10 min, keyed by plant + size + rotation + plant date + state, 64 entries.
+  Render from a local DB copy: `cd backend; $env:PYTHONPATH="."; uv run python scripts/render_kindle_explore.py OUT.png --at 2026-12-10T12:00 --date 2026-12-07 --compare cleaning --cursor 11:30`
+  (set `DATABASE_URL` to another local database to render from it). To copy Neon locally: `pg_dump -Fc
+  --no-owner --no-privileges` (connection string from `neonctl connection-string --project-id ...
+  --org-id ...`), then create the schema with `alembic upgrade head` on a new local database and
+  `pg_restore --data-only --disable-triggers` with `alembic_version` left out of the `-l` list: a plain
+  restore fails on Neon's `pg_attver` table option. Delete the dump afterwards (it holds account data).
+* **Plant events (system changes).** Table `plant_events` (migration `0008`; date + text ≤ 120 chars, several
+  per day allowed): `GET /api/plants/{id}/plant-events` (any member), `POST` `{"text", "happened_on"?}`
+  (owner / editor; default today, no future dates), `DELETE /{event_id}`. Web app: Settings → "System
+  changes" card. Shown in Explore's header line and "Events this week" with the measured effect.
 * **Cache.** In-process, 5 min, keyed by plant + size + rotation + battery + next-refresh + layout + page,
   max 32 entries (~40 KB each). Auth runs before the cache, so revoking is immediate.
 * **Sample render without a database** (made-up values; these are the committed `kindle-v2-*.png` and
@@ -231,7 +259,13 @@ Full install, stop and troubleshooting steps: [`kindle/README.md`](kindle/README
   taps), blocks in `read()` and prints `tap X Y` (screen px; swipes > 40 px, presses > 800 ms and
   multi-touch ignored) and `idle` 120 s after the last tap. The touch loop maps taps to zones: left / right
   22 % → previous / next page (wraps, fast refresh, full every 6th flip), header (top 13 %) → refresh now
-  (≤ 1 per 60 s), `idle` → back to Today; calm screen → all taps ignored. Shared state in
+  (≤ 1 per 60 s), `idle` → back to Today; calm screen → all taps ignored. **Explore** (`EXPLORE=1`): taps in
+  Today's top block (13–38 %) or Week's bar / month bands (19–48 %, 79–93 %) go to `explore.png` with
+  `from=`; screen state `explore` keeps the last `X-Explore-State` in `state/explore`, and every tap there is
+  sent back as `<state>&tap=X,Y` in a background job under an `explore` lock (taps meanwhile ignored,
+  "loading..." after 1 s, "offline" + the last picture on failure, 403 → stop). The 21:02 update also runs
+  `prefetch_explore` (7 requests: today, then "tap the left edge" of each) into `solar/explore/` + a `days`
+  list; ‹ › from a default day view to a saved day is drawn locally. Shared state in
   `/mnt/us/solar/state/` with `mkdir` locks. There is no touch-to-exit (the old `TOUCH_TO_EXIT` is ignored
   and logged); the off switch is revoking the token from the laptop (`kindle/remote_stop.ps1`): the next
   scheduled fetch (or a header refresh) gets 403 and the loop runs `stop_dashboard.sh`, which also kills
@@ -265,6 +299,8 @@ never slept. Causes:
 | Nightly ML | 21:00 | retrain, forecasts, anomalies |
 | Kindle | :02 and :32 06:02–19:32, and 21:02 | inside the wake-up of the :00/:30 sync or of nightly ML; by day 4 page requests in a row (Today, Week, Savings, Health), at night only Today |
 | Kindle header tap ("refresh now") | when someone taps it | ≤ 1 per 60 s; wakes the database if it was asleep |
+| Kindle Explore taps | when someone taps it | one request per tap (one at a time); each can wake the database; renders cached 10 min |
+| Kindle Explore prefetch | 21:02, with the evening update | 7 day views right after Today, inside the nightly-ML wake-up (~10 s more) |
 | People using the website / API | whenever | each visit keeps it awake ≥ 5 min |
 | Backend start (deploy) | on deploy | `alembic upgrade` + admin bootstrap; a missed sync runs ~90 s later |
 | `/api/health/db` | only when someone opens it | never point a monitor at it |

@@ -20,12 +20,13 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import DB, PlantEditorDep
 from app.db.models import KindleDevice
-from app.services import kindle_render
+from app.services import kindle_explore, kindle_render
 
 router = APIRouter(tags=["kindle"])
 
 TOKEN_PREFIX = "kd_"
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_TAP = re.compile(r"^(\d{1,4}),(\d{1,4})$")
 
 
 class DeviceCreate(BaseModel):
@@ -150,3 +151,89 @@ def dashboard_png(
     # X-Screen tells the Kindle whether the touch pages apply ("pages") or one calm screen ("calm")
     headers = {"Cache-Control": "no-store", "X-Cache": cache, "X-Screen": screen, "X-Page": page}
     return Response(png, media_type="image/png", headers=headers)
+
+
+@router.get(
+    "/kindle/explore.png",
+    response_class=Response,
+    responses={
+        200: {"content": {"image/png": {}}, "description": "8-bit grayscale PNG; the state in X-Explore-State"},
+        204: {"description": "Nothing to draw: X-Explore-State is 'home' (back to Today) or 'none' (no target hit)"},
+    },
+)
+def explore_png(
+    db: DB,
+    x_device_token: Annotated[str | None, Header()] = None,
+    view: str = Query("day", pattern="^(day|month)$"),
+    date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="day view: YYYY-MM-DD"),
+    month: str | None = Query(None, pattern=r"^\d{4}-\d{2}$", description="month view: YYYY-MM"),
+    compare: str = Query("none", pattern="^(none|yesterday|cleaning|best|lastweek)$"),
+    zoom: str = Query("day", pattern="^(day|morning|afternoon)$"),
+    cursor: str | None = Query(None, pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$", description="HH:MM"),
+    tap: str | None = Query(None, description="X,Y: tapped image pixel (before rotation)"),
+    from_: str | None = Query(
+        None, alias="from", pattern="^(today|week)$", description="the tap was on this dashboard page"
+    ),
+    w: int = Query(kindle_render.BASE_W, ge=200, le=2400),
+    h: int = Query(kindle_render.BASE_H, ge=200, le=2400),
+    rotate: int = Query(0, description="degrees clockwise: 0, 90, 180 or 270"),
+) -> Response:
+    """Explore mode (day view / month calendar). Read-only; the same device token as the dashboard.
+
+    With ``tap`` the server decides what was tapped on the screen described by the state params (or,
+    with ``from``, on the Today / Week page) and renders the resulting state. The new state comes back
+    in ``X-Explore-State`` (``view=..&date=..&compare=..&zoom=..&cursor=..`` or ``view=month&month=..``),
+    which the Kindle sends back as the query string next time; ``home`` and ``none`` come with 204.
+    """
+    if rotate not in (0, 90, 180, 270):
+        raise HTTPException(422, "rotate must be 0, 90, 180 or 270")
+    device = authenticate_device(db, x_device_token)
+    device.last_seen_at = datetime.now(UTC)
+    db.commit()
+    plant = device.plant
+    today = kindle_explore.plant_today(plant)
+    first = kindle_explore.first_data_day(db, plant) or today
+    point = None
+    if tap is not None:
+        m = _TAP.match(tap.strip())
+        if m is None:
+            raise HTTPException(422, "tap must be X,Y in image pixels")
+        point = (int(m.group(1)) * kindle_render.BASE_W / w, int(m.group(2)) * kindle_render.BASE_H / h)
+
+    if from_ is not None:
+        if point is None:
+            raise HTTPException(422, "from needs a tap")
+        months = kindle_explore.week_months(db, plant) if from_ == "week" else None
+        action = kindle_explore.resolve_page_tap(from_, point[0], point[1], today, months)
+        if action.kind != "state":
+            return _explore_status("none")
+        state = kindle_explore.clamp(action.state, first, today)
+    else:
+        try:
+            state = kindle_explore.parse_state(view, date, month, compare, zoom, cursor, today)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        state = kindle_explore.clamp(state, first, today)
+        if point is not None:
+            action = kindle_explore.resolve_tap(state, point[0], point[1], first, today)
+            if action.kind != "state":
+                return _explore_status(action.kind)
+            new = kindle_explore.clamp(action.state, first, today)
+            if new == state:  # e.g. › on today: nothing changes, nothing to redraw
+                return _explore_status("none")
+            state = new
+
+    key = (device.plant_id, w, h, rotate, today, state.header())
+    hit = kindle_explore.png_cache.get(key)
+    if hit is not None:
+        png, shown, cache = *hit, "hit"
+    else:
+        png, shown = kindle_explore.render(db, plant, state, width=w, height=h, rotate=rotate)
+        kindle_explore.png_cache.put(key, (png, shown))
+        cache = "miss"
+    headers = {"Cache-Control": "no-store", "X-Cache": cache, "X-Explore-State": shown.header()}
+    return Response(png, media_type="image/png", headers=headers)
+
+
+def _explore_status(kind: str) -> Response:
+    return Response(status_code=204, headers={"Cache-Control": "no-store", "X-Explore-State": kind})
