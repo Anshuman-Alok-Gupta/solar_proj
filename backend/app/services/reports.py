@@ -11,6 +11,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from app.db.models import Anomaly, Forecast, ModelVersion, Plant, Report, ReportKind
+from app.ml.provenance import forecasts_with_sources, real_forecasts
 from app.services import analytics as an
 
 
@@ -23,6 +24,64 @@ def _period(kind: ReportKind, anchor: date) -> tuple[date, date]:
     start = anchor.replace(day=1)
     nxt = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
     return start, nxt - timedelta(days=1)
+
+
+NOT_ENOUGH_DATA = "not enough data yet"
+
+
+def _previous_period(
+    db: Session,
+    plant: Plant,
+    kind: ReportKind,
+    start: date,
+    end: date,
+    today: date,
+    items: list[dict[str, Any]],
+    *,
+    include_synthetic: bool,
+) -> tuple[date, date, dict[str, Any]]:
+    """The previous period cut to the days of this period that are already over, and the change
+    in average kWh per complete day between the two.
+
+    Both sides use complete days only, so today's partial value never meets a full day of the
+    previous period, and a missing day counts on neither side. Day 1 of a period (nothing
+    finished yet) has nothing to compare: change None, note "not enough data yet".
+    """
+    today_done = any(i["date"] == today.isoformat() and i.get("is_complete") for i in items)
+    cur_end = min(end, today if today_done else today - timedelta(days=1))
+    prev_start, prev_full_end = _period(kind, start - timedelta(days=1))
+    prev_end = min(prev_full_end, prev_start + (cur_end - start))
+    out: dict[str, Any] = {
+        "previous_total_kwh": None,
+        "previous_days": 0,
+        "previous_avg_kwh": None,
+        "change_pct": None,
+        "note": None,
+    }
+    cur = [
+        i["generation_kwh"]
+        for i in items
+        if i.get("is_complete") and start.isoformat() <= i["date"] <= cur_end.isoformat()
+    ]
+    if cur_end < start or not cur:
+        out["note"] = NOT_ENOUGH_DATA
+        return prev_start, max(prev_start, prev_end), out
+    prev_items = an.daily_series(db, plant, prev_start, prev_end, include_synthetic=include_synthetic)[
+        "items"
+    ]
+    prev = [i["generation_kwh"] for i in prev_items if i.get("is_complete")]
+    if not prev:
+        out["note"] = "no complete days in the previous period"
+        return prev_start, prev_end, out
+    cur_avg = sum(cur) / len(cur)
+    prev_avg = sum(prev) / len(prev)
+    out.update(
+        previous_total_kwh=round(sum(prev), 2),
+        previous_days=len(prev),
+        previous_avg_kwh=round(prev_avg, 2),
+        change_pct=round((cur_avg - prev_avg) / prev_avg * 100, 1) if prev_avg > 0 else None,
+    )
+    return prev_start, prev_end, out
 
 
 def build_report(
@@ -40,10 +99,9 @@ def build_report(
     series = an.daily_series(db, plant, start, end_eff, include_synthetic=include_synthetic)
     items = series["items"]
     complete = [i for i in items if i.get("is_complete")]
-    prev_start, prev_end = _period(kind, start - timedelta(days=1))
-    # Pro-rate: compare the same number of elapsed days when the current period is partial
-    prev_end = min(prev_end, prev_start + (end_eff - start))
-    prev = an.daily_series(db, plant, prev_start, prev_end, include_synthetic=include_synthetic)
+    prev_start, prev_end, cmp = _previous_period(
+        db, plant, kind, start, end, today, items, include_synthetic=include_synthetic
+    )
     gen = [i["generation_kwh"] for i in complete]
     best = max(complete, key=lambda i: i["generation_kwh"]) if complete else None
     worst = min(complete, key=lambda i: i["generation_kwh"]) if complete else None
@@ -73,27 +131,28 @@ def build_report(
         .where(Anomaly.plant_id == plant.id, Anomaly.date >= start, Anomaly.date <= end_eff)
         .order_by(Anomaly.date)
     ).all()
-    forecasts = db.scalars(
-        select(Forecast).where(
-            Forecast.plant_id == plant.id,
+    forecasts, _ = real_forecasts(
+        db,
+        forecasts_with_sources(
+            plant.id,
             Forecast.target_date >= start,
             Forecast.target_date <= end_eff,
             Forecast.actual_kwh.is_not(None),
-        )
-    ).all()
+        ),
+    )
     fc_scored = [(f.predicted_kwh, f.actual_kwh) for f in forecasts]
     model = db.scalar(
         select(ModelVersion).where(ModelVersion.plant_id == plant.id, ModelVersion.is_active.is_(True))
     )
-    next_fc = db.scalar(
-        select(Forecast)
-        .where(Forecast.plant_id == plant.id, Forecast.target_date > end_eff)
+    upcoming, _ = real_forecasts(
+        db,
+        forecasts_with_sources(plant.id, Forecast.target_date > end_eff)
         .order_by(Forecast.target_date, desc(Forecast.issued_at))
-        .limit(1)
+        .limit(10),
     )
+    next_fc = upcoming[0] if upcoming else None
     savings = an.savings(db, plant, start, end_eff, include_synthetic=include_synthetic)
     total = round(sum(gen), 2) if gen else 0.0
-    prev_total = prev["total_kwh"] if prev["items"] else None
     content = {
         "kind": kind.value,
         "period": {
@@ -111,15 +170,16 @@ def build_report(
             else None,
             "best_day": {"date": best["date"], "kwh": best["generation_kwh"]} if best else None,
             "lowest_day": {"date": worst["date"], "kwh": worst["generation_kwh"]} if worst else None,
-            "previous_period_total_kwh": prev_total,
+            "previous_period_total_kwh": cmp["previous_total_kwh"],
             "previous_period": {
                 "start": prev_start.isoformat(),
                 "end": prev_end.isoformat(),
-                "days_with_data": len(prev["items"]),
+                "complete_days": cmp["previous_days"],
+                "avg_daily_kwh": cmp["previous_avg_kwh"],
             },
-            "change_vs_previous_pct": round((total - prev_total) / prev_total * 100, 1)
-            if prev_total
-            else None,
+            # average kWh per complete day, over the same elapsed days of both periods
+            "change_vs_previous_pct": cmp["change_pct"],
+            "comparison_note": cmp["note"],
             "includes_partial_today": any(not i.get("is_complete") for i in items),
         },
         "weather": weather,
@@ -215,9 +275,13 @@ def _summary_text(plant: Plant, c: dict[str, Any]) -> str:
             f"Best day {g['best_day']['date']} ({g['best_day']['kwh']} kWh); lowest {g['lowest_day']['date']} ({g['lowest_day']['kwh']} kWh)."
         )
     if g["change_vs_previous_pct"] is not None:
+        prev = g["previous_period"]
         parts.append(
-            f"{'Up' if g['change_vs_previous_pct'] >= 0 else 'Down'} {abs(g['change_vs_previous_pct'])}% versus the previous period ({g['previous_period_total_kwh']} kWh)."
+            f"{'Up' if g['change_vs_previous_pct'] >= 0 else 'Down'} {abs(g['change_vs_previous_pct'])}% per day "
+            f"versus the same days of the previous period ({g['avg_daily_kwh']} vs {prev['avg_daily_kwh']} kWh/day)."
         )
+    elif g.get("comparison_note"):
+        parts.append(f"Change versus the previous period: {g['comparison_note']}.")
     if c["weather"]["mean_gti_wh_m2"] is not None:
         parts.append(
             f"Weather: mean tilted irradiance {c['weather']['mean_gti_wh_m2']} Wh/m², mean cloud cover {c['weather']['mean_cloud_cover_pct']}%."

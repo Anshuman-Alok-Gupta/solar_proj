@@ -21,13 +21,13 @@ from app.core.config import get_settings
 from app.db.models import (
     Anomaly,
     AnomalyStatus,
-    DataSource,
     ModelVersion,
     PanelCleaning,
     Plant,
     SyncLog,
     SyncStatus,
 )
+from app.ml.provenance import trained_on_synthetic
 from app.services import analytics
 from app.services import bills as bills_svc
 from app.services import kindle_render as kr
@@ -452,7 +452,7 @@ def collect_health(db: Session, plant: Plant, snap: kr.Snapshot, today: date, tz
     ml = logs.get("ml")
     if model is None:
         rows.append(StatusRow("Forecast model", "None", "plain", "train one in the web app"))
-    elif model.data_sources and DataSource.SYNTHETIC.value in model.data_sources:
+    elif trained_on_synthetic(model.data_sources):
         rows.append(StatusRow("Forecast model", "Demo data", "bad", "trained on demo data: retrain"))
     else:
         mae = ((model.metrics or {}).get("test") or {}).get("mae")

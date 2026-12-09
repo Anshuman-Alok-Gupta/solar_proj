@@ -31,6 +31,15 @@ Weather for the target day: `gti_wh, ghi_mj, sunshine_h, cloud_cover, temp_max, 
 Calendar: `doy_sin, doy_cos, day_length_proxy`
 History (known at end of day-1): `gen_lag1, gen_lag2, gen_lag3, gen_lag7, gen_roll7_mean, gen_roll14_mean, gen_roll7_std, pr_roll7`
 
+Only complete daily rows feed history, in training and at inference alike. The SEMS sync marks
+today's row complete once it runs 30 min after local sunset (`integrations/sems/sync.day_finished`),
+which the 20:45 IST evening run always is. So the 21:00 nightly forecast for tomorrow has
+today's total as `gen_lag1`, just as every training row has its previous day's total. Until
+2026-12-10 today's row stayed partial until the next morning, so live next-day forecasts ran with
+`gen_lag1` missing. For the +2 / +3 day horizons the days in between are not known yet, so their
+short lags (`gen_lag1`, and `gen_lag2` for +3) are still missing at inference, which training does
+not mimic.
+
 Leakage check: `tests/test_ml.py::test_lag_features_never_use_same_day_or_future` perturbs
 the target of day *d* and asserts no feature of day *d* changes.
 

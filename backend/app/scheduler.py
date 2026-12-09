@@ -3,8 +3,10 @@
 The database is Neon free: it scales to zero after 5 idle minutes and compute is billed only
 while it is awake (100 CU-hours a month). So the syncs run at fixed wall-clock times inside a
 daytime window instead of on a free-running interval: SEMS every 15 min 06:00-19:30, weather
-every hour 06:00-19:00, both once more at 20:45 so the day is complete before nightly ML at 21:00
-(all Asia/Kolkata, configurable in core/config.py). Runs that share a time execute one after the
+every hour 06:00-19:00, both once more at 20:45 (all Asia/Kolkata, configurable in
+core/config.py). The 20:45 SEMS run is after sunset, so it stores today's daily row as complete
+(sems/sync.day_finished: 30 min after sunset) and nightly ML at 21:00 trains on today and uses
+today's total as yesterday's output (gen_lag1) for tomorrow's forecast. Runs that share a time execute one after the
 other in one job (SEMS first), and all database jobs are serialised, so they share one database
 wake-up. Daytime weather runs are chained to SEMS: a weather time that is not also a SEMS time is
 dropped, so weather never wakes the database on its own while SEMS is scheduled.
@@ -208,9 +210,10 @@ def last_success(db, source: str) -> datetime | None:
 
     from app.db.models import SyncLog, SyncStatus
 
+    # a partial run (e.g. SEMS stored the daily rows but today's power curve failed) still ran
     return db.scalar(
         select(func.max(SyncLog.started_at)).where(
-            SyncLog.source == source, SyncLog.status == SyncStatus.SUCCESS
+            SyncLog.source == source, SyncLog.status.in_((SyncStatus.SUCCESS, SyncStatus.PARTIAL))
         )
     )
 

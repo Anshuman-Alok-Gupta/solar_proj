@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Anomaly, AnomalyStatus, ModelVersion, Plant, ReportKind, WeatherDaily, WeatherKind
 from app.ml.inference import NoActiveModel, forecast_history, issue_forecasts
+from app.ml.provenance import trained_on_synthetic
 from app.services import analytics as an
 from app.services.reports import build_report
 
@@ -253,7 +254,7 @@ class ToolExecutor:
         out: dict[str, Any] = {}
         if refresh:
             out["issued_now"] = issue_forecasts(self.db, self.plant, days=3)
-        history = forecast_history(self.db, self.plant, history_days)
+        history = forecast_history(self.db, self.plant, history_days)  # real-data models only
         today = an.plant_today(self.plant)
         out["upcoming"] = [h for h in history if date.fromisoformat(h["target_date"]) > today]
         past = [h for h in history if h["actual_kwh"] is not None]
@@ -270,6 +271,7 @@ class ToolExecutor:
         out["active_model"] = (
             {
                 "algorithm": mv.algorithm,
+                "trained_on_demo_data": trained_on_synthetic(mv.data_sources),
                 "validation_mae": (mv.metrics or {}).get("validation", {}).get("mae"),
                 "test_mae": (mv.metrics or {}).get("test", {}).get("mae"),
             }

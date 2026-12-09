@@ -17,9 +17,10 @@ from app.ml.inference import (
     NoActiveModel,
     backfill_actuals,
     expected_for_dates,
-    forecast_history,
+    forecast_history_and_hidden,
     issue_forecasts,
 )
+from app.ml.provenance import DEMO_MODEL_REASON
 from app.ml.registry import get_active, load_artifact, set_active
 from app.ml.train import ALGORITHMS, to_jsonable, train_models
 
@@ -208,17 +209,21 @@ def issue(plant: PlantDep, db: DB, days: int = Query(3, ge=1, le=7)) -> dict:
 @router.get("/forecasts")
 def forecasts(plant: PlantDep, db: DB, days: int = Query(60, ge=1, le=400)) -> dict:
     backfill_actuals(db, plant)
-    items = forecast_history(db, plant, days)
+    items, hidden = forecast_history_and_hidden(db, plant, days)
     scored = [i for i in items if i["actual_kwh"] is not None]
     mae = round(sum(abs(i["error_kwh"]) for i in scored) / len(scored), 3) if scored else None
     active = get_active(db, plant.id)
+    note = "Live MAE scores forecasts made with forecast weather against actuals - the honest measure of real forecasting skill."
+    if hidden:
+        note += f" {hidden} forecast(s) from a {DEMO_MODEL_REASON} are not shown."
     return {
         "plant_id": plant.id,
         "active_model_id": active.id if active else None,
         "items": items,
         "live_forecast_mae_kwh": mae,
         "scored_days": len(scored),
-        "note": "Live MAE scores forecasts made with forecast weather against actuals - the honest measure of real forecasting skill.",
+        "hidden_demo_forecasts": hidden,
+        "note": note,
     }
 
 

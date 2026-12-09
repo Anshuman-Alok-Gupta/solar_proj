@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from sqlalchemy import select
 
-from app.db.models import EnergyReading, Plant, SyncStatus, User
+from app.db.models import DailyEnergy, EnergyReading, Plant, SyncStatus, User
 from app.integrations.sems.client import SemsApiError, SemsRateLimitError
 from app.integrations.sems.sync import run_sems_sync
 
@@ -95,3 +97,75 @@ def test_broken_counters_with_several_inverters_keep_power_only(db, sems_plant):
 def test_rate_limit_on_counters_still_fails_the_run(db, sems_plant):
     row = run_sems_sync(db, sems_plant, client=FakeSems(counters_error=SemsRateLimitError("rate limit", 600)))
     assert row.status == SyncStatus.FAILED and row.details["retry_after_seconds"] == 600
+
+
+# --------------------------------------------------------------------------- audit H-02
+
+
+class CurveFailSems(FakeSems):
+    """Daily statistics for yesterday and today; today's power-curve request fails."""
+
+    def __init__(self, curve_error: Exception):
+        super().__init__()
+        self.curve_error = curve_error
+        self.curve_calls = 0
+
+    def station_statistics(self, *a, **k):
+        from app.integrations.sems.sync import _plant_today
+
+        today = _plant_today(self.plant)
+        return {
+            "dataList": [
+                {
+                    "item": "proSystemTotalStats",
+                    "statisticsList": [
+                        {"date": (today - timedelta(days=1)).isoformat(), "val": 20.5},
+                        {"date": today.isoformat(), "val": 9.5},
+                    ],
+                }
+            ]
+        }
+
+    def power_curve(self, *a, **k):
+        self.curve_calls += 1
+        raise self.curve_error
+
+
+def _daily(db, plant):
+    return {
+        r.date: r.generation_kwh
+        for r in db.scalars(select(DailyEnergy).where(DailyEnergy.plant_id == plant.id))
+    }
+
+
+def test_today_curve_failure_keeps_daily_rows_and_snapshot(db, sems_plant):
+    client = CurveFailSems(SemsApiError("power curve: SEMS error R0001: system busy", code="R0001"))
+    client.plant = sems_plant
+    row = run_sems_sync(db, sems_plant, mode="incremental", client=client)
+
+    assert row.status == SyncStatus.PARTIAL
+    assert "today's power curve" in row.error and "R0001" in row.error
+    assert "R0001" in row.details["curves"]["stopped"] and client.curve_calls == 1
+    db.expire_all()
+    assert sorted(_daily(db, sems_plant).values()) == [9.5, 20.5]  # committed despite the failure
+    (r,) = _readings(db, sems_plant)  # the live snapshot was still taken
+    assert r.cumulative_energy_kwh == 1234.4 and r.power_w == 2500
+    assert "power curves for 0 day(s)" in row.message and "1 live reading(s)" in row.message
+
+
+def test_rate_limit_on_curves_fails_the_run_but_keeps_daily_rows(db, sems_plant):
+    client = CurveFailSems(SemsRateLimitError("rate limit", 600))
+    client.plant = sems_plant
+    row = run_sems_sync(db, sems_plant, mode="incremental", client=client)
+    assert row.status == SyncStatus.FAILED and row.details["retry_after_seconds"] == 600
+    db.expire_all()
+    assert len(_daily(db, sems_plant)) == 2 and _readings(db, sems_plant) == []
+
+
+def test_partial_sems_run_counts_as_a_run_for_startup_catch_up(db, sems_plant):
+    from app.scheduler import last_success
+
+    client = CurveFailSems(SemsApiError("busy", code="R0001"))
+    client.plant = sems_plant
+    row = run_sems_sync(db, sems_plant, mode="incremental", client=client)
+    assert row.status == SyncStatus.PARTIAL and last_success(db, "sems") == row.started_at

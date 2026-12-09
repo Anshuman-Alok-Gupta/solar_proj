@@ -4,6 +4,7 @@ Conventions
 -----------
 * "today" is the plant's local civil date.
 * Rows with is_complete=False (today's partial value) are labelled, never silently mixed in.
+  Today's row becomes complete after the evening SEMS sync (after sunset), see sems/sync.day_finished.
 * Synthetic rows are excluded unless ``include_synthetic`` is set, and the response says so.
 """
 
@@ -25,7 +26,6 @@ from app.db.models import (
     DailyEnergy,
     DataSource,
     EnergyReading,
-    Forecast,
     Plant,
     SyncLog,
     SyncStatus,
@@ -33,6 +33,7 @@ from app.db.models import (
     WeatherHourly,
     WeatherKind,
 )
+from app.ml.provenance import latest_real_forecast
 from app.services import tariff
 from app.services.energy_store import one_reading_per_slot
 
@@ -175,8 +176,11 @@ def summary(
 
     today_row = df[df["date"] == today] if not df.empty else df
     yesterday_row = df[df["date"] == today - timedelta(days=1)] if not df.empty else df
-    last7 = complete[complete["date"] >= today - timedelta(days=7)] if not complete.empty else complete
-    last30 = complete[complete["date"] >= today - timedelta(days=30)] if not complete.empty else complete
+    # whole days before today: today's row is complete after the evening sync, but "last 7 days"
+    # stays the 7 days ending yesterday
+    past = complete[complete["date"] < today] if not complete.empty else complete
+    last7 = past[past["date"] >= today - timedelta(days=7)] if not past.empty else past
+    last30 = past[past["date"] >= today - timedelta(days=30)] if not past.empty else past
     best = complete.loc[complete["generation_kwh"].idxmax()] if not complete.empty else None
 
     latest = _latest_reading(db, plant)
@@ -194,19 +198,18 @@ def summary(
         }
     last_sync_ok = db.scalar(
         select(SyncLog)
-        .where(SyncLog.plant_id == plant.id, SyncLog.source == "sems", SyncLog.status == SyncStatus.SUCCESS)
+        .where(
+            SyncLog.plant_id == plant.id,
+            SyncLog.source == "sems",
+            SyncLog.status.in_((SyncStatus.SUCCESS, SyncStatus.PARTIAL)),
+        )
         .order_by(desc(SyncLog.finished_at))
         .limit(1)
     )
     open_anoms = db.scalar(
         select(func.count()).where(Anomaly.plant_id == plant.id, Anomaly.status == AnomalyStatus.OPEN)
     )
-    next_fc = db.scalar(
-        select(Forecast)
-        .where(Forecast.plant_id == plant.id, Forecast.target_date == today + timedelta(days=1))
-        .order_by(desc(Forecast.issued_at))
-        .limit(1)
-    )
+    next_fc, _ = latest_real_forecast(db, plant.id, today + timedelta(days=1))
     specific_yield_30d = None
     if plant.capacity_kw and not last30.empty:
         specific_yield_30d = round(float(last30["generation_kwh"].mean()) / plant.capacity_kw, 2)

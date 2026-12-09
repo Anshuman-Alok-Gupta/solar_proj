@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.db.models import DailyEnergy, DataSource, Forecast, ModelVersion, Plant, WeatherDaily, WeatherKind
 from app.ml.explain import explain_row
 from app.ml.features import TARGET, add_calendar, add_lags, weather_rows_to_frame
+from app.ml.provenance import DEMO_MODEL_REASON, forecasts_with_sources, real_forecasts, trained_on_synthetic
 from app.ml.registry import ArtifactMissing, get_active, load_artifact
 from app.services.analytics import plant_today
 
@@ -283,6 +284,12 @@ def issue_forecasts(
     notes.append(
         "Inputs are Open-Meteo forecast weather; accuracy depends on the weather forecast, which backtests do not capture"
     )
+    if trained_on_synthetic(mv.data_sources):
+        # stored for testing, but never shown as a real forecast (same rule as every reader)
+        notes.append(
+            f"Active {DEMO_MODEL_REASON}: {len(out)} forecast(s) stored but not shown; retrain on real data"
+        )
+        out = []
     return {"model_version_id": mv.id, "algorithm": art["algorithm"], "issued": out, "notes": notes}
 
 
@@ -303,13 +310,21 @@ def backfill_actuals(db: Session, plant: Plant) -> int:
 
 
 def forecast_history(db: Session, plant: Plant, limit_days: int = 60) -> list[dict[str, Any]]:
-    """Latest forecast per target date (1-day horizon preferred) with actuals."""
+    """Latest real forecast per target date (1-day horizon preferred) with actuals."""
+    return forecast_history_and_hidden(db, plant, limit_days)[0]
+
+
+def forecast_history_and_hidden(
+    db: Session, plant: Plant, limit_days: int = 60
+) -> tuple[list[dict[str, Any]], int]:
+    """``forecast_history`` plus how many forecasts from demo-data models were left out."""
     since = plant_today(plant) - timedelta(days=limit_days)
-    rows = db.scalars(
-        select(Forecast)
-        .where(Forecast.plant_id == plant.id, Forecast.target_date >= since)
-        .order_by(Forecast.target_date, Forecast.horizon_days, desc(Forecast.issued_at))
-    ).all()
+    rows, hidden = real_forecasts(
+        db,
+        forecasts_with_sources(plant.id, Forecast.target_date >= since).order_by(
+            Forecast.target_date, Forecast.horizon_days, desc(Forecast.issued_at)
+        ),
+    )
     seen: dict[date, Forecast] = {}
     for f in rows:
         seen.setdefault(f.target_date, f)
@@ -327,4 +342,4 @@ def forecast_history(db: Session, plant: Plant, limit_days: int = 60) -> list[di
             "model_version_id": f.model_version_id,
         }
         for f in seen.values()
-    ]
+    ], hidden

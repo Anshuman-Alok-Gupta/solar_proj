@@ -28,7 +28,8 @@ from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from app.db.models import DataSource, Forecast, ModelVersion, Plant, WeatherHourly, WeatherKind
+from app.db.models import Plant, WeatherHourly, WeatherKind
+from app.ml.provenance import latest_real_forecast
 from app.services import analytics
 from app.services import bills as bills_svc
 
@@ -237,18 +238,9 @@ def bill_status(bills: list[Any], today: date) -> tuple[str, str]:
 
 def _forecast_for(db: Session, plant: Plant, target: date) -> tuple[dict[str, Any] | None, str | None]:
     """Latest stored forecast for ``target``; hidden when its model was trained on synthetic data."""
-    row = db.execute(
-        select(Forecast, ModelVersion.data_sources)
-        .outerjoin(ModelVersion, ModelVersion.id == Forecast.model_version_id)
-        .where(Forecast.plant_id == plant.id, Forecast.target_date == target)
-        .order_by(desc(Forecast.issued_at))
-        .limit(1)
-    ).first()
-    if row is None:
-        return None, None
-    fc, sources = row
-    if sources and DataSource.SYNTHETIC.value in sources:
-        return None, "model trained on demo data"
+    fc, reason = latest_real_forecast(db, plant.id, target)
+    if fc is None:
+        return None, reason
     return {
         "target_date": fc.target_date,
         "predicted_kwh": fc.predicted_kwh,

@@ -50,6 +50,17 @@ def _n(value: Any, digits: int = 1, unit: str = "") -> str:
     return f"{out} {unit}".strip()
 
 
+def _previous_text(gen: dict[str, Any]) -> str:
+    """Change in kWh per complete day vs the same days of the previous period, or why there is none."""
+    change = gen.get("change_vs_previous_pct")
+    prev_avg = (gen.get("previous_period") or {}).get("avg_daily_kwh")
+    if change is None:
+        return gen.get("comparison_note") or "-"
+    if prev_avg is None:  # report saved before per-day comparison
+        return f"{change:+.1f}%"
+    return f"{change:+.1f}% per day ({_n(prev_avg, 2, 'kWh')}/day on the same days)"
+
+
 class _PDF(FPDF):
     footer_text = ""
 
@@ -173,15 +184,7 @@ def report_pdf(rep: Report, plant: Plant) -> bytes:
             ),
             ("Best day", f"{best['date']} ({_n(best['kwh'], 2, 'kWh')})" if best else "-"),
             ("Lowest day", f"{low['date']} ({_n(low['kwh'], 2, 'kWh')})" if low else "-"),
-            (
-                "Previous period",
-                f"{_n(gen.get('previous_period_total_kwh'), 2, 'kWh')}"
-                + (
-                    f" ({gen['change_vs_previous_pct']:+.1f}%)"
-                    if gen.get("change_vs_previous_pct") is not None
-                    else ""
-                ),
-            ),
+            ("Vs previous period", _previous_text(gen)),
         ],
     )
     daily = c.get("daily", [])
