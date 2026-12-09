@@ -451,6 +451,13 @@ export interface PanelCleaning {
   created_at: string;
 }
 
+export interface PlantEvent {
+  id: number;
+  happened_on: string;
+  text: string;
+  created_at: string;
+}
+
 export const endpoints = {
   login: (email: string, password: string) => api<{ access_token: string }>("/auth/login", { body: { email, password } }),
   me: () => api<User>("/auth/me"),
@@ -513,6 +520,10 @@ export const endpoints = {
   logPanelCleaning: (id: number, cleaned_on?: string, note?: string) =>
     api<PanelCleaning>(`/plants/${id}/panel-cleanings`, { body: { cleaned_on: cleaned_on || undefined, note: note || undefined } }),
   deletePanelCleaning: (id: number, cleaningId: number) => api<void>(`/plants/${id}/panel-cleanings/${cleaningId}`, { method: "DELETE" }),
+  plantEvents: (id: number) => api<{ plant_id: number; items: PlantEvent[] }>(`/plants/${id}/plant-events`),
+  logPlantEvent: (id: number, text: string, happened_on?: string) =>
+    api<PlantEvent>(`/plants/${id}/plant-events`, { body: { text, happened_on: happened_on || undefined } }),
+  deletePlantEvent: (id: number, eventId: number) => api<void>(`/plants/${id}/plant-events/${eventId}`, { method: "DELETE" }),
   invitation: (token: string) => api<InvitationInfo>(`/invitations/${encodeURIComponent(token)}`),
   acceptInvitation: (token: string, password: string, full_name?: string) => api<{ access_token: string }>(`/invitations/${encodeURIComponent(token)}/accept`, { body: { password, full_name } }),
   changePassword: (current_password: string, new_password: string) => api<void>("/auth/change-password", { body: { current_password, new_password } }),

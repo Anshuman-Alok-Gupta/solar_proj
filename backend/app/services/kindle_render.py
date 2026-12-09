@@ -59,6 +59,10 @@ GAP_MIN = 15
 # Touch pages, in tap order (the Kindle flips with the left/right edges and wraps around)
 PAGES = ("today", "week", "savings", "health")
 
+# The TODAY SO FAR block of the Today page (design units, between the header rule and NOW): a tap
+# here opens Explore for today (see kindle_explore)
+TODAY_BLOCK_TOP, TODAY_BLOCK_BOTTOM = 195.0, 548.0
+
 # e-ink palette (multiples of 17 = exact 16-level greys)
 BLACK, DARK, MID, LIGHT, FAINT, WHITE = 0, 68, 136, 187, 221, 255
 

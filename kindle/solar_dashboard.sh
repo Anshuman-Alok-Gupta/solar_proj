@@ -15,6 +15,12 @@
 # minute), and the screen goes back to Today 2 minutes after the last tap. No touch ever leaves
 # the dashboard or brings back the Kindle UI: to stop it, revoke the device token from the
 # laptop (it stops at the next refresh) or hold the power button ~40 s.
+#
+# Explore (EXPLORE=1, the default): tapping Today's summary block or a Week bar opens a day view /
+# month calendar drawn by the server. Every tap in it is sent to the server with the current
+# state; the server says what was tapped and returns the next picture and state
+# (X-Explore-State), or "home" (back to Today). The evening update saves the last 7 days, so
+# ‹ › between those days needs no network.
 # Config: /mnt/us/solar/config   Log: /mnt/us/solar/log.txt   See kindle/README.md.
 # Written for BusyBox 1.17 ash: plain POSIX sh only.
 
@@ -25,6 +31,7 @@ CONFIG=$SOLAR_DIR/config
 LOG=$SOLAR_DIR/log.txt
 PIDFILE=$SOLAR_DIR/pids
 PAGES_DIR=$SOLAR_DIR/pages
+EXPLORE_DIR=$SOLAR_DIR/explore  # the evening's day views, for instant ‹ ›
 STATE=$SOLAR_DIR/state
 OFFLINE=$SOLAR_DIR/offline.png
 PAGES="today week savings health"  # tap order; the right edge goes forward and wraps around
@@ -61,6 +68,7 @@ load_config() {
     SCREEN_W=${SCREEN_W:-1072}
     SCREEN_H=${SCREEN_H:-1448}
     TOUCH_ROTATE=${TOUCH_ROTATE:-0}
+    EXPLORE=${EXPLORE:-1}
     [ -n "$BACKEND_URL" ] && [ -n "$DEVICE_TOKEN" ]
 }
 
@@ -234,6 +242,42 @@ fetch_offline_copy() {  # spare calm screen marked "Not connected", shown when a
     fi
 }
 
+explore_state_of() {  # $1 = headers file -> the X-Explore-State value (BusyBox 1.17: no grep -E)
+    tr -d '\r' < "$1" 2> /dev/null | sed -n 's/^[Xx]-[Ee][Xx][Pp][Ll][Oo][Rr][Ee]-[Ss][Tt][Aa][Tt][Ee]: *//p' | tail -n 1
+}
+
+explore_url() {  # $1 = query (a state, or from=page) -> the explore.png URL
+    echo "$BACKEND_URL/api/kindle/explore.png?w=$WIDTH&h=$HEIGHT&rotate=$ROTATE&$1"
+}
+
+prefetch_explore() {
+    # The evening update: the default day view (no compare, whole day) of today and the 6 days
+    # before, saved in $EXPLORE_DIR with the list of dates (newest first; consecutive lines are
+    # consecutive days). The server works out each day before: "tap the left edge" of the last one.
+    mkdir -p "$EXPLORE_DIR"
+    : > "$EXPLORE_DIR/days.tmp"
+    q="view=day"
+    n=0
+    while [ $n -lt 7 ]; do
+        code=$(curl -sS -m 60 -o "$EXPLORE_DIR/new.tmp" -D "$STATE/headers.prefetch" -w '%{http_code}' \
+            -H "X-Device-Token: $DEVICE_TOKEN" "$(explore_url "$q")" 2>> "$LOG")
+        st=$(explore_state_of "$STATE/headers.prefetch")
+        d=$(echo "$st" | sed -n 's/^view=day&date=\([0-9-]*\)&compare=none&zoom=day&cursor=$/\1/p')
+        [ "$code" = 200 ] && [ -s "$EXPLORE_DIR/new.tmp" ] && [ -n "$d" ] || break
+        mv -f "$EXPLORE_DIR/new.tmp" "$EXPLORE_DIR/$d.png"
+        echo "$d" >> "$EXPLORE_DIR/days.tmp"
+        q="$st&tap=$((WIDTH * 3 / 100)),$((HEIGHT / 2))"
+        n=$((n + 1))
+    done
+    rm -f "$EXPLORE_DIR/new.tmp"
+    for f in "$EXPLORE_DIR"/*.png; do  # drop older days
+        [ -f "$f" ] || continue
+        grep -q "^$(basename "$f" .png)\$" "$EXPLORE_DIR/days.tmp" || rm -f "$f"
+    done
+    mv -f "$EXPLORE_DIR/days.tmp" "$EXPLORE_DIR/days"
+    log "explore: saved $n day views"
+}
+
 # --- display ---
 
 show() {  # $1 = 1 for a full flashing refresh (clears e-ink ghosting), 0 for a fast one; $2 = image
@@ -246,16 +290,32 @@ show() {  # $1 = 1 for a full flashing refresh (clears e-ink ghosting), 0 for a 
     fi > /dev/null 2>&1
 }
 
-show_page() {  # $1 = page name; call with the screen lock held. Every Nth flip is a full refresh.
+show_counted() {  # $1 = image; fast, but every FULL_REFRESH_EVERY-th flip is a full refresh
     f=$(get flips)
     flips=$((${f:-0} + 1))
     if [ $((flips % FULL_REFRESH_EVERY)) = 0 ]; then
-        show 1 "$PAGES_DIR/$1.png"
+        show 1 "$1"
     else
-        show 0 "$PAGES_DIR/$1.png"
+        show 0 "$1"
     fi
     put flips $flips
+}
+
+show_page() {  # $1 = page name; call with the screen lock held
+    show_counted "$PAGES_DIR/$1.png"
     put page "$1"
+}
+
+show_explore() {  # $1 = image, $2 = its X-Explore-State; call with the screen lock held
+    show_counted "$1"
+    put explore "$2"
+    put screen explore
+}
+
+go_today() {  # leave Explore; call with the screen lock held
+    put screen pages
+    put explore ""
+    [ -s "$PAGES_DIR/today.png" ] && show_page today
 }
 
 page_at() {  # $1 = index -> page name
@@ -306,6 +366,13 @@ flip() {  # $1 = 1 (next) or -1 (previous), wrapping around; pages not downloade
 }
 
 back_to_today() {  # touchd says nobody tapped for PAGE_TIMEOUT seconds
+    if [ "$(get screen)" = explore ]; then
+        in_flight && return
+        lock screen 0 || return
+        [ "$(get screen)" = explore ] && go_today
+        unlock screen
+        return
+    fi
     [ "$(get screen)" = pages ] && [ "$(get page)" != today ] || return
     lock screen 0 || return
     [ -s "$PAGES_DIR/today.png" ] && show_page today
@@ -348,14 +415,119 @@ refresh_now() {  # header tap: download all pages again now, at most once per RE
     echo $! >> "$PIDFILE"
 }
 
+# --- explore ---
+
+in_flight() {  # an explore request is running (taps meanwhile are ignored); stale after 5 min
+    [ -d "$STATE/explore.lock" ] || return 1
+    at=$(cat "$STATE/explore.lock/at" 2> /dev/null)
+    [ -z "$at" ] || [ $(($(date +%s) - at)) -le 300 ]
+}
+
+explore_zone() {  # coarse zones of Today / Week whose taps go to the server (kindle/README.md)
+    case "$(get page)" in
+    today) [ $TY -lt $((HEIGHT * 38 / 100)) ] ;;  # TODAY SO FAR block (the header is checked first)
+    week) [ $TY -ge $((HEIGHT * 19 / 100)) ] && [ $TY -lt $((HEIGHT * 48 / 100)) ] ||
+        [ $TY -ge $((HEIGHT * 79 / 100)) ] ;;  # the 30-day bars, the BY MONTH rows
+    *) return 1 ;;
+    esac
+}
+
+redraw_current() {  # the picture under a "loading..." line again; call with the screen lock held
+    if [ "$(get screen)" = explore ] && [ -s "$PAGES_DIR/explore.png" ]; then
+        show 0 "$PAGES_DIR/explore.png"
+    elif [ -s "$PAGES_DIR/$(get page).png" ]; then
+        show 0 "$PAGES_DIR/$(get page).png"
+    fi
+}
+
+explore_request() {  # $1 = query: the current state, or from=today|week. Runs in the background.
+    lock explore 0 || return
+    q="$1&tap=$TX,$TY"
+    was=$(get screen)
+    (
+        id="$(date +%s)-$TX-$TY"
+        put explore_busy "$id"
+        (  # a small "loading..." line when the answer takes more than a second
+            sleep 1
+            lock screen 0 || exit 0
+            [ "$(get explore_busy)" = "$id" ] && say "loading..."
+            unlock screen
+        ) &
+        out=$PAGES_DIR/explore.png
+        code=$(curl -sS -m 60 -o "$out.tmp" -D "$STATE/headers.explore" -w '%{http_code}' \
+            -H "X-Device-Token: $DEVICE_TOKEN" "$(explore_url "$q")" 2>> "$LOG")
+        new=$(explore_state_of "$STATE/headers.explore")
+        lock screen 30 || { unlock screen; lock screen 0; }
+        put explore_busy ""
+        scr=$(get screen)
+        if [ "$scr" != "$was" ]; then
+            rm -f "$out.tmp"  # a scheduled update (or the timeout) went back to Today meanwhile
+        elif [ "$code" = 200 ] && [ -s "$out.tmp" ] && [ -n "$new" ]; then
+            mv -f "$out.tmp" "$out"
+            show_explore "$out" "$new"
+        elif [ "$code" = 204 ]; then
+            rm -f "$out.tmp"
+            [ "$new" = home ] && go_today  # "none": nothing was hit
+        else
+            rm -f "$out.tmp"
+            log "explore request failed (HTTP $code)"
+            redraw_current
+            say "offline"
+        fi
+        unlock screen
+        unlock explore
+        if [ "$code" = 403 ]; then
+            log "device token revoked: stopping the dashboard"
+            sh "$HERE/stop_dashboard.sh"
+        fi
+    ) &
+    echo $! >> "$PIDFILE"
+}
+
+neighbour() {  # $1 = date, $2 = -1 (day before) | 1 (day after) -> its saved day, if any
+    [ -f "$EXPLORE_DIR/days" ] || return
+    if [ "$2" = -1 ]; then  # the list is newest first: the day before is on the next line
+        awk -v d="$1" 'f { print; exit } $0 == d { f = 1 }' "$EXPLORE_DIR/days"
+    else
+        awk -v d="$1" '$0 == d { print p; exit } { p = $0 }' "$EXPLORE_DIR/days"
+    fi
+}
+
+explore_tap() {  # a tap in Explore: ask the server, except ‹ › from a default day view to a saved day
+    st=$(get explore)
+    dir=0
+    if [ $TY -lt $((HEIGHT * 70 / 100)) ] || [ $TY -ge $((HEIGHT * 76 / 100)) ]; then  # not the buttons
+        [ $TX -lt $((WIDTH * 15 / 100)) ] && dir=-1
+        [ $TX -ge $((WIDTH - WIDTH * 15 / 100)) ] && dir=1
+    fi
+    d=$(echo "$st" | sed -n 's/^view=day&date=\([0-9-]*\)&compare=none&zoom=day&cursor=$/\1/p')
+    if [ $dir != 0 ] && [ -n "$d" ]; then
+        nd=$(neighbour "$d" $dir)  # (not $n: lock uses that)
+        if [ -n "$nd" ] && [ -s "$EXPLORE_DIR/$nd.png" ]; then
+            lock screen 0 || return
+            cp -f "$EXPLORE_DIR/$nd.png" "$PAGES_DIR/explore.png"
+            show_explore "$EXPLORE_DIR/$nd.png" "view=day&date=$nd&compare=none&zoom=day&cursor="
+            unlock screen
+            return
+        fi
+    fi
+    explore_request "$st"
+}
+
 on_tap() {  # $1 $2 = panel pixels from touchd
     [ "$TOUCH_DEBUG" = 1 ] && log "tap $1 $2"
-    [ "$(get screen)" = pages ] || return  # night / offline / calm: one screen only, taps ignored
+    scr=$(get screen)
+    [ "$scr" = pages ] || [ "$scr" = explore ] || return  # night / offline / calm: taps ignored
+    in_flight && return  # one explore request at a time
     to_image "$1" "$2"
-    if [ $TY -lt $((HEIGHT * 13 / 100)) ]; then
+    if [ "$scr" = explore ]; then
+        explore_tap
+    elif [ $TY -lt $((HEIGHT * 13 / 100)) ]; then
         refresh_now
     elif [ $TY -ge $((HEIGHT * 93 / 100)) ]; then
         :  # footer: ignored
+    elif [ "$EXPLORE" = 1 ] && explore_zone; then
+        explore_request "from=$(get page)"
     elif [ $TX -lt $((WIDTH * 22 / 100)) ]; then
         flip -1
     elif [ $TX -ge $((WIDTH - WIDTH * 22 / 100)) ]; then
@@ -417,6 +589,7 @@ main_loop() {
     put screen calm
     put page today
     put flips 0
+    put explore ""
     log "loop started (pid $$, stop UI: $STOP_UI, touch pages: $TOUCH_PAGES)"
     [ -n "$TOUCH_TO_EXIT" ] && log "TOUCH_TO_EXIT is no longer supported: touches never leave the dashboard"
     lipc-set-prop com.lab126.powerd preventScreenSaver 1
@@ -446,6 +619,10 @@ main_loop() {
             offline_shown=0
             log "updated (#$count, $(get screen)), next $NEXT IST"
             fetch_offline_copy
+            # the 21:02 update (inside the nightly-ML wake-up): save the last 7 day views
+            if [ "$EXPLORE" = 1 ] && [ $((IST / 60)) -ge 1255 ] && [ $((IST / 60)) -lt 1300 ]; then
+                prefetch_explore
+            fi
         elif [ $rc = 3 ]; then
             # Revoked from the laptop: the remote "off switch". Leave the dashboard for good.
             log "device token revoked: stopping the dashboard"
@@ -484,6 +661,10 @@ loop)
     ;;
 touch)
     touch_loop "$2"
+    exit 0
+    ;;
+prefetch)  # the evening's explore download on its own (tests, or by hand over SSH)
+    load_config && mkdir -p "$STATE" && prefetch_explore
     exit 0
     ;;
 esac

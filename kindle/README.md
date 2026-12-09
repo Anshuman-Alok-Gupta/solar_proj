@@ -9,7 +9,8 @@ so far as two big rows, tomorrow's forecast, the last 7 days, this month and the
 
 By day the screen has **four touch pages**: tap the right edge for the next page, the left edge for the
 previous one (Today → Week → Savings → Health → Today), tap the header to refresh now. See
-[Touch pages](#touch-pages).
+[Touch pages](#touch-pages). Tapping Today's numbers or a bar on the Week page opens **Explore**: any
+past day with a compare line and a cursor, and a month calendar. See [Explore](#explore).
 
 | Today | Week | Savings | Health |
 |---|---|---|---|
@@ -84,10 +85,16 @@ data instead.)
 
 | Where | What it does |
 |---|---|
-| Left 22 % of the width (below the header, above the bottom row) | previous page |
-| Right 22 % | next page (after Health comes Today again) |
 | Header (top 13 %, full width) | refresh now: downloads all pages again, at most once per 60 s (more taps are ignored) |
+| Today: the TODAY SO FAR block (13–38 % of the height, full width) | opens [Explore](#explore) for today |
+| Week: the 30-day bars (19–48 %) and the BY MONTH rows (79–93 %), full width | opens that day / that month in Explore |
+| Left 22 % of the width (elsewhere below the header, above the bottom row) | previous page |
+| Right 22 % | next page (after Health comes Today again) |
 | Anywhere else, swipes, long presses (> 0.8 s), two fingers | nothing |
+
+On Today and Week the Explore areas win over the edges (the bars run edge to edge, and the newest
+days are on the right), so flip those two pages with the edges in the middle of the screen, where the
+faint ‹ › are.
 
 * **Pages.** Today (the day screen above), **Week** (last 30 days, best / lowest / trend, this week vs
   the same time last week, kWh by month), **Savings** (saved so far from your bills plus the labelled
@@ -105,6 +112,66 @@ data instead.)
   (Settings → Panel cleaning): the check then compares with the days after the latest cleaning.
 * Taps are read by `touchd` (a 50 KB static ARM program, source `touchd/touchd.c`, rebuilt with
   `sh kindle/touchd/build.sh` and Zig). It only prints taps; the shell loop decides what they do.
+
+## Explore
+
+A day view and a month calendar, outside the four-page loop, drawn by the server
+(`GET /api/kindle/explore.png`, same device token, read-only).
+
+| Day view (7 Dec, compare = before cleaning, cursor 11:30) | Morning zoom | Month |
+|---|---|---|
+| ![day](../docs/screenshots/kindle-explore-day.png) | ![morning](../docs/screenshots/kindle-explore-day-morning.png) | ![month](../docs/screenshots/kindle-explore-month-dec.png) |
+
+(More: `kindle-explore-day-nodata.png`, `kindle-explore-month-nov.png` in `docs/screenshots/`.)
+
+**Day view.** Header: ‹ date ›, the sky from the daytime mean cloud cover (< 20 % clear, < 60 % partly
+cloudy, < 85 % cloudy, else overcast; rain from the day's weather), "N days after cleaning" within 14 days
+of a logged cleaning, and that day's system changes. Then the day's kWh, "Forecast was X kWh · ±%" (the
+latest forecast issued before the day; hidden when there is none or its model was trained on demo
+data), the peak, morning (before 12:00) and afternoon kWh, and with a compare day "vs 3 Dec: +0.8 / +1.3
+kWh" (morning / afternoon). The chart: the day solid with grey fill, the compare day dashed, a light
+**shadow** band over hours where clear days are consistently low (see below), and the cursor with its
+readout (time, kW, kWh so far, the compare day's kW then and the % difference). **Events this week**:
+cleanings and system changes from the 7 days before the day to the Sunday of its week, each with its
+measured effect (mean kWh of up to 4 clear-ish days after against up to 4 before, "~+1.7 kWh/day
+since", or "checking…" until there are 2 on each side), and the bill due date of the latest bill.
+
+* **Compare** cycles none → yesterday → before cleaning (the clearest of the 7 days before the latest
+  cleaning) → best day (the highest other day of the same month) → last week (same weekday). A compare
+  day without data says "no data for 3 Dec" and draws no dashed line.
+* **Morning / Whole day / Afternoon**: 06:00–12:00, 06:00–19:00, 12:00–19:00, the power axis rescaled.
+* **Shadow band**: from the last 14 clear-ish days, power per hour divided by an estimate of the
+  clear-sky sun on the panels (tilt and azimuth from Settings); an hour gets the band when it is under
+  60 % of that day's midday level on at least 70 % of the days (at least 5 days). Otherwise there is no
+  band. (Nov 2026 had none: the 08:00–08:40 dip is about 25 %.)
+
+**Month calendar.** Total, average per day, best and lowest; a Monday-first grid (5 or 6 rows) with each
+day's kWh, darker = more, in 4 steps from the month's lowest to its best day (legend); days without data
+keep an empty cell, future days none. Under it up to two notes from the data: the lowest day with its
+cloud cover and rain, and the first-week vs last-week average. A cause (dust, shade) is only named when
+the Health performance check agrees.
+
+| Where (Explore) | What it does |
+|---|---|
+| Header, middle | back to Today |
+| Header, the ‹ › corners, or the left / right 15 % below it | day before / after (month in the calendar); never before the first data day or after today |
+| Day view: the button row | Compare (next mode) / Morning / Whole day / Afternoon (they win over the edges) |
+| Day view: the chart | cursor at the nearest reading |
+| Month: a day | opens that day (the cells win over the edges) |
+| No tap for 2 minutes, or a scheduled update | back to Today |
+
+* **How it talks to the server.** The Kindle keeps the last `X-Explore-State`
+  (`view=day&date=2026-12-07&compare=cleaning&zoom=day&cursor=11:30` or `view=month&month=2026-11`) in
+  `solar/state/explore` and sends every tap as `explore.png?<state>&tap=X,Y` (`&from=today|week` from
+  the pages). The server decides what was hit and answers with the next picture and state, or `204` with
+  `X-Explore-State: home` (back to Today) or `none` (nothing hit). One request at a time: taps while it
+  runs are ignored, "loading..." appears after a second, and without a connection the last picture
+  stays with "offline". Renders are cached on the server for 10 minutes per state.
+* **Saved days.** The 21:02 update (inside the nightly-ML wake-up, after the 20:45 sync) also saves the
+  default day view of today and the 6 days before in `solar/explore/` (7 requests). ‹ › from a default
+  view (no compare, whole day, no cursor) to one of those days is instant and needs no network. No other
+  new scheduled requests: Explore otherwise only asks when you tap (each tap can wake the database).
+* `EXPLORE=0` in the config turns it off (those areas flip pages again).
 
 ### Calibration
 
@@ -127,7 +194,10 @@ Tested so far: both scripts pass `dash -n` (an ash-family shell like BusyBox) an
 `sh kindle/test_dashboard.sh` runs them under `dash` with stubbed `fbink`/`curl`/`lipc-*`/`gasgauge-info`
 and a fake touchd that replays taps: zones, wrap-around, missing pages, the full refresh every 6th flip,
 the 60 s refresh limit, back to Today, ignored taps on the calm screen, a landscape `ROTATE=90`, all four
-pages fetched in one go, the revoked-token stop and `stop_dashboard.sh` ending touchd.
+pages fetched in one go, the revoked-token stop and `stop_dashboard.sh` ending touchd; and Explore with
+a mock server answering `X-Explore-State`: entering from Today and Week, the state sent back with each
+tap, ‹ › from the saved days, compare cycling, home, the timeout, offline, taps ignored during a request
+with "loading...", and the evening prefetch. touchd needed no change (it already prints every tap).
 `python kindle/touchd/test_touchd.py` feeds touchd recorded input events (protocols A and B,
 single-touch, scaling, rotation, swipe, long press, two fingers, device discovery, the idle timer). Both
 run in CI. Earlier versions were also run end to end against a local backend with real `curl`. **Not yet run on the Kindle itself**: the parts that only exist on the device

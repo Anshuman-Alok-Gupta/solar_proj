@@ -644,3 +644,18 @@ class PanelCleaning(Base):
     cleaned_on: Mapped[date] = mapped_column(Date, nullable=False)
     note: Mapped[str | None] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PlantEvent(Base):
+    """A change to the system worth seeing next to the output, e.g. "Shadow MPPT on" (logged by an
+    owner/editor). The Kindle's Explore day view lists them and measures the output around them."""
+
+    __tablename__ = "plant_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    plant_id: Mapped[int] = mapped_column(
+        ForeignKey("plants.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    happened_on: Mapped[date] = mapped_column(Date, nullable=False)
+    text: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

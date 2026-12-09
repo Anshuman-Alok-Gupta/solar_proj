@@ -14,7 +14,10 @@ DEVICE_TOKEN=kd_paste-the-token-from-the-api-here
 # Touch pages: tap the left/right edge to flip Today / Week / Savings / Health, tap the header to
 # refresh now (needs solar/touchd). 0 = Today only, touches ignored. No setting lets a touch exit.
 #TOUCH_PAGES=1
-# back to Today this many seconds after the last tap
+# Explore: tap Today's numbers or a Week bar for a day view / month calendar (see README).
+# 0 = off: those areas flip pages like the rest of the edges.
+#EXPLORE=1
+# back to Today this many seconds after the last tap (also leaves Explore)
 #PAGE_TIMEOUT=120
 # a header tap refreshes at most once per this many seconds
 #REFRESH_MIN_GAP=60

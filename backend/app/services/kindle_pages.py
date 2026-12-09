@@ -42,6 +42,10 @@ BASELINE_DAYS = 14
 RECENT_CLEAR_DAYS = 7
 MIN_CLEAR_DAYS = 3
 DEGRADED_DROP = 0.15
+# Week page layout (design units), shared with the Explore tap mapping (kindle_explore): the
+# 30-day bar chart and the BY MONTH rows (row i has its text baseline at MONTH_ROW_Y0 + i * step).
+WEEK_CHART_LEFT, WEEK_CHART_TOP, WEEK_CHART_BOTTOM = 104.0, 300.0, 638.0
+MONTH_ROW_Y0, MONTH_ROW_STEP = 1186.0, 46.0
 
 
 # --------------------------------------------------------------------------- week: maths
@@ -516,7 +520,7 @@ def _title(c: kr.Canvas, text: str, right: str = ""):
 
 def draw_week(c: kr.Canvas, p: WeekPage):
     _title(c, "LAST 30 DAYS", "kWh per day")
-    left, top, bottom = 104.0, 300.0, 638.0
+    left, top, bottom = WEEK_CHART_LEFT, WEEK_CHART_TOP, WEEK_CHART_BOTTOM
     vals = [v for _, v in p.days if v is not None]
     if not vals:
         c.text((M + R) / 2, (top + bottom) / 2, "No daily data in the last 30 days", 36, anchor="ms")
@@ -578,7 +582,7 @@ def draw_week(c: kr.Canvas, p: WeekPage):
     top_kwh = max(v for _, v, _ in p.months) or 1.0
     bar_l, bar_r = 158.0, 800.0
     for i, (m, v, current) in enumerate(p.months):
-        y = 1186 + 46 * i
+        y = MONTH_ROW_Y0 + MONTH_ROW_STEP * i
         mark = "*" if m == p.install_month else ""
         c.text(M, y, f"{m:%b}{mark}", 32, True)
         x1 = bar_l + (bar_r - bar_l) * max(v, 0) / top_kwh

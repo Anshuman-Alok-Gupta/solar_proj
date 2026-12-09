@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { AccountCard, SharingCard } from "@/components/settings/account-sharing";
 import { PanelCleaningCard } from "@/components/settings/panel-cleaning";
+import { SystemChangesCard } from "@/components/settings/system-changes";
 import { EmptyState, PageHeader } from "@/components/state";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -169,6 +170,7 @@ function SettingsForm({ mode, setMode }: { mode: "edit" | "create"; setMode: (m:
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         {plant && mode === "edit" && (plant.access_role ?? "owner") === "owner" && <SharingCard plant={plant} />}
         {plant && mode === "edit" && <PanelCleaningCard plant={plant} />}
+        {plant && mode === "edit" && <SystemChangesCard plant={plant} />}
         <AccountCard />
       </div>
     </div>
