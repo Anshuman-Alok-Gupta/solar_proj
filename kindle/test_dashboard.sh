@@ -278,7 +278,7 @@ explore view=day&date=2026-12-10&compare=yesterday&zoom=day&cursor=11:30&tap=536
 check "Explore pictures are fast refreshes; home shows Today" "fast explore
 fast explore
 fast explore
-fast today" "$(cat "$T/fbink.log")"
+fast today" "$(grep -v "^say loading" "$T/fbink.log")"
 check "after home: pages mode, no Explore state" "pages|" "$(cat "$S/state/screen")|$(cat "$S/state/explore")"
 
 # 10. Explore from Week: bars and month rows (even under the edges), elsewhere the edges flip;
@@ -295,7 +295,7 @@ explore from=week&tap=$L,500" "$(cat "$T/requests.log")"
 check "Week: 204 none draws nothing; the month opens; idle goes back to Today" "fast today
 fast week
 fast explore
-fast today" "$(cat "$T/fbink.log")"
+fast today" "$(grep -v "^say loading" "$T/fbink.log")"
 check "the timeout leaves Explore" "pages" "$(cat "$S/state/screen")"
 
 # 11. ‹ › from a default day view use the evening's saved days; anything else asks the server
@@ -325,7 +325,7 @@ fast explore
 fast explore
 fast 2026-12-09
 full explore
-fast explore" "$(cat "$T/fbink.log")"
+fast explore" "$(grep -v "^say loading" "$T/fbink.log")"
 
 # 12. offline in Explore: the last picture again + "offline", the state is kept, taps work again
 reset explore 5

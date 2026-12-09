@@ -886,9 +886,10 @@ def test_day_screen_without_forecast_weather_or_yesterday(db, plant, texts, monk
 
 def test_night_screen_has_the_week_strip(db, plant, texts):
     pid = plant["id"]
-    seed_days(db, pid, n=10)
+    today = datetime.now(IST).date()  # (not date.today(): CI runs on UTC, a day behind IST after 18:30)
+    seed_days(db, pid, n=10, start=today - timedelta(days=10))
     _seed_today(db, pid, reading_age_min=3)
-    evening = datetime.combine(datetime.now(IST).date(), datetime.min.time(), tzinfo=IST).replace(hour=21)
+    evening = datetime.combine(today, datetime.min.time(), tzinfo=IST).replace(hour=21)
     snap = kindle_render.collect(db, _plant_row(db, pid), evening)
     assert snap.night and len(snap.week) == 8 and all(v is not None for _, v in snap.week)
     texts.clear()
