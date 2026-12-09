@@ -27,8 +27,6 @@ from app.db.models import (
     DailyEnergy,
     DataSource,
     EnergyReading,
-    Forecast,
-    ModelVersion,
     PanelCleaning,
     Plant,
     PlantEvent,
@@ -36,6 +34,7 @@ from app.db.models import (
     WeatherDaily,
     WeatherKind,
 )
+from app.ml.provenance import latest_real_forecast
 from app.services import analytics
 from app.services import kindle_pages as kp
 from app.services import kindle_render as kr
@@ -660,19 +659,8 @@ def _forecast_before(db: Session, plant: Plant, day: date, tz: ZoneInfo) -> floa
     """The latest forecast for ``day`` issued before the day began; None when there is none or its
     model was trained on demo data (never shown as real)."""
     start = datetime.combine(day, datetime.min.time(), tzinfo=tz).astimezone(UTC)
-    row = db.execute(
-        select(Forecast.predicted_kwh, ModelVersion.data_sources)
-        .outerjoin(ModelVersion, ModelVersion.id == Forecast.model_version_id)
-        .where(Forecast.plant_id == plant.id, Forecast.target_date == day, Forecast.issued_at < start)
-        .order_by(desc(Forecast.issued_at))
-        .limit(1)
-    ).first()
-    if row is None:
-        return None
-    kwh, sources = row
-    if sources and DataSource.SYNTHETIC.value in sources:
-        return None
-    return float(kwh)
+    fc, _ = latest_real_forecast(db, plant.id, day, issued_before=start)
+    return float(fc.predicted_kwh) if fc is not None else None
 
 
 def _daytime_cloud(db: Session, plant: Plant, day: date, tz: ZoneInfo, observed: list[dict]) -> float | None:

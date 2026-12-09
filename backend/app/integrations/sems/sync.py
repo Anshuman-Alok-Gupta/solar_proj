@@ -9,6 +9,12 @@ Modes
 
 Power curves: incremental runs refresh today's curve and backfill a few missing past days per
 run (polite: one request per day, spaced out), so the full history fills in automatically.
+The daily statistics are committed before the curves are fetched: a curve request that fails
+(today's or a backfill day's) is noted in the log details, the run goes on to the live snapshot
+and ends as ``partial``. Only a rate limit stops the run, and the daily rows are still kept.
+
+Today's daily row is stored as complete once the day is over for the panels (``day_finished``:
+30 min after local sunset), so the 20:45 evening run gives nightly ML at 21:00 today's total.
 Every run is recorded in ``sync_logs`` with counts, range, message and error.
 """
 
@@ -16,6 +22,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, date, datetime, timedelta
+from datetime import time as dt_time
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -31,8 +38,9 @@ from app.integrations.sems.adapter import (
     parse_station_local_time,
     statistics_to_daily_rows,
 )
-from app.integrations.sems.client import SemsApiError, SemsClient, SemsError
+from app.integrations.sems.client import SemsApiError, SemsClient, SemsError, SemsRateLimitError
 from app.services.energy_store import upsert_daily_energy, upsert_energy_readings
+from app.services.kindle_render import sun_times
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +49,8 @@ CURVE_MIN_READINGS = 60  # a day with fewer curve-derived readings than this is 
 CURVE_BACKFILL = {"incremental": 4, "full": 31, "curves": 62}
 CURVE_REQUEST_SPACING_S = 4.0
 STATS_CHUNK_DAYS = 180
+SUNSET_MARGIN = timedelta(minutes=30)  # inverter output after sunset is negligible
+DEFAULT_SUNSET = (18, 30)  # local time when the plant has no latitude/longitude
 
 
 class SemsNotConfigured(RuntimeError):
@@ -78,6 +88,24 @@ def _plant_today(plant: Plant) -> date:
     return datetime.now(ZoneInfo(plant.timezone or "UTC")).date()
 
 
+def day_finished(plant: Plant, now: datetime | None = None) -> bool:
+    """True once today's generation is over: 30 min after local sunset (18:30 without a location).
+
+    The evening sync (20:45 IST) then stores today's daily row as complete, so nightly ML at 21:00
+    trains on it and uses it as ``gen_lag1`` for tomorrow's forecast. Daytime runs never do.
+    """
+    tz = ZoneInfo(plant.timezone or "UTC")
+    now_local = (now or datetime.now(UTC)).astimezone(tz)
+    day = now_local.date()
+    sun = (
+        sun_times(day, plant.latitude, plant.longitude, tz)
+        if plant.latitude is not None and plant.longitude is not None
+        else None
+    )
+    sunset = sun[1] if sun else datetime.combine(day, dt_time(*DEFAULT_SUNSET), tzinfo=tz)
+    return now_local >= sunset + SUNSET_MARGIN
+
+
 def ensure_inverters(db: Session, plant: Plant, devices: list[dict[str, Any]]) -> dict[str, Inverter]:
     by_sn: dict[str, Inverter] = {}
     for d in devices:
@@ -107,6 +135,8 @@ def sync_daily_statistics(
     end: date,
     has_meter: bool,
     log_id: int,
+    *,
+    today_complete: bool = False,
 ) -> dict[str, int]:
     totals = {"fetched": 0, "inserted": 0, "updated": 0, "skipped": 0}
     cursor = start
@@ -120,7 +150,12 @@ def sync_daily_statistics(
             datetime.combine(chunk_end, datetime.max.time()).replace(microsecond=0),
         )
         rows = statistics_to_daily_rows(
-            stats, plant_id=plant.id, today_local=today, has_meter=has_meter, sync_log_id=log_id
+            stats,
+            plant_id=plant.id,
+            today_local=today,
+            has_meter=has_meter,
+            sync_log_id=log_id,
+            today_complete=today_complete,
         )
         totals["fetched"] += len(rows)
         res = upsert_daily_energy(db, rows)
@@ -179,11 +214,12 @@ def sync_power_curves(
         offset_h = (noon.utcoffset() or timedelta()).total_seconds() / 3600
         try:
             points = client.power_curve(station_id, d, offset_h)
+        except SemsRateLimitError:
+            raise  # stop calling SEMS; the daily rows are already committed
         except SemsError as exc:
-            if i == 0:
-                raise
-            # keep what was stored; the next scheduled run continues the backfill
-            totals["stopped"] = f"{exc} (continues on the next run)"
+            # keep what was stored (today's daily row included); the next scheduled run retries
+            totals["stopped"] = f"{d.isoformat()}: {exc} (continues on the next run)"
+            totals["failed_day"] = d.isoformat()
             break
         rows = curve_to_readings(
             points, plant_id=plant.id, inverter_id=inverter_id, tz_name=plant.timezone, sync_log_id=log_id
@@ -323,18 +359,35 @@ def run_sems_sync(
                     if last
                     else (today - timedelta(days=60))
                 )
-            daily = sync_daily_statistics(db, client, plant, station_id, start, today, has_meter, log_row.id)
+            today_complete = day_finished(plant)
+            daily = sync_daily_statistics(
+                db,
+                client,
+                plant,
+                station_id,
+                start,
+                today,
+                has_meter,
+                log_row.id,
+                today_complete=today_complete,
+            )
             details["daily"] = daily
+            details["today_complete"] = today_complete
             log_row.range_start = datetime.combine(start, datetime.min.time(), tzinfo=UTC)
             log_row.range_end = datetime.combine(today, datetime.min.time(), tzinfo=UTC)
             log_row.records_fetched += daily["fetched"]
             log_row.records_inserted += daily["inserted"]
             log_row.records_updated += daily["updated"]
+            db.commit()  # keep the daily rows even if a later step fails
 
+        curve_error = None
         if mode in CURVE_BACKFILL:
             curves = sync_power_curves(db, client, plant, station_id, today, log_row.id, CURVE_BACKFILL[mode])
             details["curves"] = curves
             log_row.records_fetched += curves["readings"]
+            if curves.get("failed_day") == today.isoformat():
+                curve_error = f"today's power curve: {curves['stopped']}"
+                log.warning("SEMS sync for plant %s: %s", plant.id, curve_error)
 
         if mode in ("incremental", "snapshot"):
             notes: list[str] = []
@@ -362,7 +415,8 @@ def run_sems_sync(
             if refresh and datetime.now(UTC) - refresh > timedelta(hours=2):
                 details["warning"] = f"Station data is stale: last portal refresh {refresh.isoformat()}"
 
-        log_row.status = SyncStatus.SUCCESS
+        log_row.status = SyncStatus.PARTIAL if curve_error else SyncStatus.SUCCESS
+        log_row.error = curve_error
         parts = []
         if "daily" in details:
             parts.append(f"{details['daily']['fetched']} daily rows ({details['daily']['inserted']} new)")
@@ -418,7 +472,11 @@ def sems_status(db: Session, plant: Plant) -> dict[str, Any]:
     )
     last_ok = db.scalar(
         select(SyncLog)
-        .where(SyncLog.plant_id == plant.id, SyncLog.source == "sems", SyncLog.status == SyncStatus.SUCCESS)
+        .where(
+            SyncLog.plant_id == plant.id,
+            SyncLog.source == "sems",
+            SyncLog.status.in_((SyncStatus.SUCCESS, SyncStatus.PARTIAL)),
+        )
         .order_by(desc(SyncLog.started_at))
         .limit(1)
     )

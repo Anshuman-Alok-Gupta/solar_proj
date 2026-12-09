@@ -151,12 +151,17 @@ def statistics_to_daily_rows(
     today_local: date,
     has_meter: bool,
     sync_log_id: int | None,
+    today_complete: bool = False,
 ) -> list[dict[str, Any]]:
     """Convert a `dimension=day` statistics response into DailyEnergy rows.
 
     Without a smart meter (consumFlag False) SEMS fills consumption / self-consumption
     with the production value. Those are assumptions, not measurements, so they are
     stored as NULL and the gap is documented in quality_flags.
+
+    Past days are complete. Today is complete only when ``today_complete`` is set (the caller
+    decides the plant has stopped generating for the day, see ``sync.day_finished``); a later
+    run still overwrites the row if SEMS revises the value.
     """
     by_date: dict[date, dict[str, Any]] = {}
     for item in stats.get("dataList", []) or []:
@@ -180,8 +185,9 @@ def statistics_to_daily_rows(
         gen = vals.get("generation_kwh")
         if gen is None:
             continue
+        complete = d < today_local or (d == today_local and today_complete)
         flags: list[str] = []
-        if d >= today_local:
+        if not complete:
             flags.append("partial_day")
         metered = has_meter and not _looks_unmetered(vals)
         if not metered:
@@ -197,7 +203,7 @@ def statistics_to_daily_rows(
                 "self_consumed_kwh": vals.get("self_consumed_kwh") if metered else None,
                 "source": DataSource.SEMS_API,
                 "derived_from": "sems_daily_statistics",
-                "is_complete": d < today_local,
+                "is_complete": complete,
                 "quality_flags": flags or None,
                 "sync_log_id": sync_log_id,
             }

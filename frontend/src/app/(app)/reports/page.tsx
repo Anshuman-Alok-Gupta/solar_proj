@@ -11,7 +11,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { type Report, endpoints } from "@/lib/api";
 import { useApp } from "@/lib/app-context";
-import { kwh, longDate, money, pct } from "@/lib/format";
+import { kwh, longDate, money } from "@/lib/format";
+import { vsPrevious } from "@/lib/reports";
 import { errorMessage, useApi } from "@/lib/use-api";
 
 type Kind = "daily" | "weekly" | "monthly";
@@ -21,7 +22,14 @@ const KINDS: { value: Kind; label: string }[] = [
   { value: "monthly", label: "Monthly (this month)" },
 ];
 
-type Gen = { total_kwh?: number; avg_daily_kwh?: number | null; specific_yield_kwh_per_kw?: number | null; change_vs_previous_pct?: number | null; best_day?: { date: string; kwh: number } | null };
+type Gen = {
+  total_kwh?: number;
+  avg_daily_kwh?: number | null;
+  specific_yield_kwh_per_kw?: number | null;
+  change_vs_previous_pct?: number | null;
+  comparison_note?: string | null;
+  best_day?: { date: string; kwh: number } | null;
+};
 type Savings = { currency?: string; estimated_value?: number | null };
 
 function Figures({ r }: { r: Report }) {
@@ -30,7 +38,7 @@ function Figures({ r }: { r: Report }) {
   const items: [string, string][] = [
     ["Total", kwh(g.total_kwh ?? null, 1)],
     ["Per day", kwh(g.avg_daily_kwh ?? null, 2)],
-    ["vs previous", pct(g.change_vs_previous_pct ?? null, 1)],
+    ["vs previous", vsPrevious(g)],
     ["Best day", g.best_day ? `${g.best_day.date.slice(5)} · ${kwh(g.best_day.kwh)}` : "—"],
     ["Anomalies", String(c.anomalies?.length ?? 0)],
     ["Value (est.)", c.savings?.estimated_value != null ? money(c.savings.estimated_value, c.savings.currency) : "not set"],
