@@ -121,7 +121,7 @@ Latest local run (2026-11-12): see the bottom of this file.
 | Frontend (Next.js) | Vercel Hobby, project `solar-proj` | https://solar-proj-nine.vercel.app – `frontend/vercel.json` pins the Next.js preset |
 | Backend (FastAPI, Docker) | Render free, Blueprint `render.yaml`, service `solar-backend-9mkn` (Singapore) | https://solar-backend-9mkn.onrender.com (`/api/health`, `/docs`) |
 | Database | Neon free, project `solar-proj` (aws-ap-southeast-1, Postgres 18) | connection string only in Render env `DATABASE_URL` |
-| Repo | GitHub private `Anshuman-Alok-Gupta/solar_proj` | Render auto-deploys on push to `main` (changes under `backend/` only) |
+| Repo | GitHub public `Anshuman-Alok-Gupta/solar_proj` | Render auto-deploys on push to `main` (changes under `backend/` only) |
 
 * **Secrets** live only in the Render service env (DATABASE_URL, ADMIN_*, SEMS_*, LLM_API_KEY, CORS_ORIGINS)
   and Vercel env (`NEXT_PUBLIC_API_BASE_URL`, build-time). Non-secret settings are in `render.yaml`.
