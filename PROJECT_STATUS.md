@@ -1,6 +1,6 @@
 # PROJECT_STATUS
 
-Last updated: 2026-12-10 (see git log for later changes)
+Last updated: 2026-12-22 (see git log for later changes)
 
 ## Completed
 
@@ -39,27 +39,33 @@ Last updated: 2026-12-10 (see git log for later changes)
 - [x] Kindle Explore (branch `kindle-explore`, 2026-12-10): `GET /api/kindle/explore.png` draws a day view (kWh, forecast-was ±%, peak, morning / afternoon, compare day dashed: yesterday / before cleaning / best day of the month / last week, morning / afternoon zoom, cursor readout, shadow band from the last 14 clear-ish days when consistent, events of the week with the measured effect of cleanings and system changes, bill due date) and a month calendar (grey by kWh, 5/6-row grid, notes; causes only when the Health check agrees). The server maps taps (state in `X-Explore-State`; `204 home|none`), caches 10 min per state. Kindle: tapping Today's top block or a Week bar / month row opens it; taps go to the server one at a time ("loading...", "offline"); back to Today after 2 min; the 21:02 update saves the last 7 day views for instant ‹ ›. New `plant_events` table (migration `0008`) + API + Settings "System changes" card. **Not yet run on the Kindle.**
 - [x] Neon compute usage (branch `neon-usage`, 2026-11-30): November used 99.6 of 100 CU-hours (database awake ~94 % of the time). `/api/health` no longer queries the database, syncs run only in daylight + 20:45 IST, NullPool closes connections after every request/job, the Kindle refreshes right after the syncs. Estimate ≈ 6.8 h awake/day ≈ 53 CU-hours/month; details in `HANDOFF.md` §8 "Neon usage".
 
+- [x] Audit (2026-12-10, `docs/audit/AUDIT-2026-12-10.md`, 112 findings: 1 Critical, 9 High, 45 Medium, 57 Low). Batch 1 (branch `audit-fixes-1`, PR #15) fixed C-01 (report period comparison), H-08 (today marked complete after sunset so the 21:00 forecast gets `gen_lag1`), H-02 (one failing power-curve request no longer stops SEMS ingestion) and M-01 (one provenance helper hides synthetic-model forecasts everywhere).
+- [x] On the Kindle (Dec 2026): touch pages and Explore installed and in daily use; Shadow MPPT (7 Dec) and the 5 Dec panel cleaning are logged; household consumption in Settings set to 320 units/month from the bills; three MSEDCL bills uploaded (Oct, Nov, Dec 2026).
+- [x] Neon after `neon-usage`: December used ~34.5 CU-hours by the 22nd (projected ~49 for the month, under half the allowance); database ~29 MB.
+
 ## Incomplete / next priorities
 
-1. Refine the household consumption figure in Settings (currently 400 units/month, from the owner's 300–500 estimate); the savings estimate depends on it.
+1. SEMS zero guard: on 2026-12-10 08:00 one SEMS response with all-zero daily totals overwrote 3–10 Dec in `daily_energy` with 0.0; the 08:15 sync restored them. Reject an all-zero history response (or a day dropping to 0 when 5-minute readings show output) and keep a change history.
 2. Panel tilt is unknown (owner confirmed 2026-11-12); 18° stays as the assumption. It only affects the weather feature (tilted irradiance), and the models learn the scale from data.
 3. ~~Import 5-minute operation reports by hand~~ no longer needed: the SEMS+ one-minute power curve (`/sems-plant/api/v1/hems/power/statisticsAndPreV2`) is fetched automatically, downsampled to 5-minute readings; scheduled runs refresh today and backfill 4 missing past days per run (mode `curves` backfills up to 62 days on demand).
 4. After a few days of SEMS polling: verify live readings accumulate and live forecast scoring works on the deployed stack.
 5. Optional: e-mail delivery of invite links (currently copy/paste; no SMTP configured).
-6. Bills: add each new MSEDCL bill. Assumption to verify on the first bill with billed units: electricity duty applies to energy + FAC + wheeling but not the fixed charge (the per-bill "model check" compares this with the bill). The bill's generation meter read 456 units for 19 Sep–14 Oct while the inverter logged ~393 (−14 %, local DB); compare on the live data and future bills.
-7. Kindle Explore: after merging, copy the new `solar_dashboard.sh` to the Kindle and try the taps; log "Shadow MPPT on" (7 Dec) under Settings → System changes. Check whether the shadow band ever appears on real December days (November's morning dip was ~25 %, below the 40 % the rule needs).
-8. Kindle dashboard: first on-device run done 2026-11-29 (UI stop, FBInk drawing and touch-to-exit worked); touch-to-exit then disabled for a wall display and removed with the touch pages (2026-12-04). Next: install touchd + the new scripts on the Kindle and test the taps (calibration steps in `kindle/README.md`). The Kindle runs on mains power, so there is no battery-saving work. Optional: a Settings card for device tokens (API only for now).
-9. After the `neon-usage` deploy: check that Render's health check still passes, and in the Neon console (Monitoring / Usage) over 2–3 days that the database sleeps ~21:15–06:00 and December usage grows by about 1.7 CU-hours/day.
+6. Bills: add each new MSEDCL bill. Assumption to verify on the first bill with billed units: electricity duty applies to energy + FAC + wheeling but not the fixed charge (the per-bill "model check" compares this with the bill). Single bills differ from the inverter because of meter-reading dates (Oct: meter 456 vs inverter ~393), but over Oct–Dec the generation meter (1,210 units) and SEMS (1,222.6 kWh) agree within 1 %.
+7. Audit batch 2: remaining High items (H-01, H-03 to H-06, H-09 weather pruning), then the Medium items in small batches.
+8. Shadow MPPT (on since 7 Dec): compare clear days before and after; check whether the Explore shadow band ever appears on real days (November's morning dip was ~25 %, below the 40 % the rule needs).
+9. Kindle: optional Settings card for device tokens (API only for now). The Kindle runs on mains power, so there is no battery-saving work.
+10. Optional: connect the Vercel GitHub app so frontend changes deploy on merge (today: manual `npx vercel@latest deploy --prod`).
 
 ## Known issues / caveats
 
-- Only ~60 days of history: model metrics are noisy. The nightly retrain picks the active model automatically (with ~61 days Random Forest overtook the weather-scaled baseline on validation MAE).
+- ~100 days of history (since 2026-09-12): model metrics are still noisy. The nightly retrain picks the active model automatically; on 2026-12-21 the weather-scaled baseline (`baseline_irradiance`) was active with a test MAE of ~0.5 kWh.
 - SEMS `telecounting` (device energy counters) answers `A0400` for this account since at least 2026-11-22, day and night (telemetry still works). Until then every scheduled sync was marked failed and its live reading rolled back (daily rows and power curves were still saved via the curve commits). The snapshot now falls back to the station totals (`productionTotal` / `productionToday`, equal to the inverter for a single-inverter plant) and records `snapshot_note` on the sync log.
 - SEMS legacy endpoints (`GetMonitorDetailByPowerstationId`, power chart) return empty for this account; not used.
 - "new" SEMS login mode fails with code 100004 for this account; the client falls back to web/legacy automatically.
 - Open-Meteo archive lags ~6 days; recent days use archived forecasts (labelled by `source`).
 - Docker Compose has never been run on the dev machine (Docker not installed) and is out of scope; the backend image is built on Render and CI runs tests on PostgreSQL.
-- Neon free: 0.5 GB storage / 100 CU-hours a month (see `HANDOFF.md` §8 "Neon usage"). Render free: 512 MB RAM (training measured at ~360 MB peak with the current ~60 days; re-check as history grows; fallback is training locally with `DATABASE_URL` pointed at Neon).
+- Neon free: 100 CU-hours a month and a 1 GB storage limit on this project (database ~29 MB; `weather_hourly` is the largest table, see audit H-09). See `HANDOFF.md` §8 "Neon usage". Render free: 512 MB RAM (training measured at ~360 MB peak with ~60 days; re-check as history grows; fallback is training locally with `DATABASE_URL` pointed at Neon).
+- Rooftop shading: a geyser/water tank shades part of the bottom row of panels in the morning (step in the power curve around 09:00).
 - The ESLint rule `@next/next/no-location-assign-relative-destination` warns on the 401 redirect in `frontend/src/lib/api.ts` (intentional hard redirect to clear state).
 
 ## How to run (local, no Docker)
